@@ -275,15 +275,24 @@ class GameState:
                 if ball.vel.y < 0.0:
                     ball.vel = Vec2(ball.vel.x, -ball.vel.y)
             elif least == out_left:
-                ball.pos = Vec2(left - ball.radius, ball.pos.y)
+                ball.pos = Vec2(self._clamp_x(left - ball.radius, ball.radius),
+                                ball.pos.y)
                 if ball.vel.x > 0.0:
                     ball.vel = Vec2(-ball.vel.x, ball.vel.y)
                 events.append(PaddleBounce(pos=ball.pos))
             else:
-                ball.pos = Vec2(right + ball.radius, ball.pos.y)
+                ball.pos = Vec2(self._clamp_x(right + ball.radius, ball.radius),
+                                ball.pos.y)
                 if ball.vel.x < 0.0:
                     ball.vel = Vec2(-ball.vel.x, ball.vel.y)
                 events.append(PaddleBounce(pos=ball.pos))
+
+    @staticmethod
+    def _clamp_x(x: float, radius: float) -> float:
+        """Keep a repositioned ball out of the wall boxes -- a ball placed
+        inside one is never swept against it again (already-overlapping
+        returns no hit) and would leak out of the playfield."""
+        return max(C.PLAYFIELD_L + radius, min(C.PLAYFIELD_R - radius, x))
 
     def _cull_lost_balls(self, events: list[Event]) -> None:
         surviving: list[Ball] = []

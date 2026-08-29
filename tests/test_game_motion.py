@@ -167,3 +167,50 @@ def test_a_ball_engulfed_from_above_is_lifted_and_bounced(state):
     assert state.balls[0].pos.y == pytest.approx(
         state.paddle.aabb()[1] - C.BALL_RADIUS
     )
+
+
+def test_a_ball_below_the_paddle_is_pushed_down_not_scooped_up(state):
+    """The discriminating case for minimum-translation resolution: a ball that
+    has clipped past the paddle and sits below it must be pushed further down
+    and allowed to leave. A fixed-direction lift teleports it up through solid
+    paddle and hands the player an unearned save.
+
+    Velocity is zero so the ball stays exactly where it is placed -- the
+    ball-advance stage runs before the overlap resolver and would otherwise
+    move it 3.5 px and change the geometry under test."""
+    state.step(C.PHYSICS_DT, FIRE)
+    state.paddle.center_x = 300.0
+    ball = state.balls[0]
+    ball.stuck = False
+    ball.pos = Vec2(300.0, 870.0)
+    ball.vel = Vec2(0.0, 0.0)
+
+    _, _, _, paddle_bottom = state.paddle.aabb()
+    events = state.step(C.PHYSICS_DT, HOLD)
+
+    assert state.balls, "ball should still be in play this step"
+    assert state.balls[0].pos.y >= paddle_bottom, (
+        "ball below the paddle was scooped up through it"
+    )
+    assert not any(isinstance(e, PaddleBounce) for e in events), (
+        "a ball under the paddle must not register as a paddle bounce"
+    )
+
+
+def test_a_ball_clipping_the_paddle_side_is_pushed_sideways_not_upward(state):
+    """The other discriminating case: a side overlap must resolve along x and
+    leave y alone. A fixed-direction lift would move it to the paddle top and
+    turn a miss into a save. Zero velocity for the same reason as above."""
+    state.step(C.PHYSICS_DT, FIRE)
+    state.paddle.center_x = 300.0
+    ball = state.balls[0]
+    ball.stuck = False
+    ball.pos = Vec2(352.0, 860.0)
+    ball.vel = Vec2(0.0, 0.0)
+
+    state.step(C.PHYSICS_DT, HOLD)
+
+    assert state.balls[0].pos.x > 352.0, "ball was not pushed clear sideways"
+    assert state.balls[0].pos.y == pytest.approx(860.0), (
+        "side overlap was resolved vertically instead of horizontally"
+    )
