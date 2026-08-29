@@ -221,12 +221,18 @@ def test_a_ball_squeezed_between_the_wall_and_the_paddle_is_not_buried(state):
     so the resolver must choose a vertical axis instead. Forcing the side
     push (or clamping it to the playfield) buries the ball inside the paddle,
     where the sweep's already-overlapping rule means it is never batted again
-    and it tunnels straight through."""
+    and it tunnels straight through.
+
+    The x placement matters: at PLAYFIELD_L + BALL_RADIUS the top, bottom and
+    left penetrations all tie at 14.0 and the tie-break lifts the ball clear
+    for the wrong reason, so the test would pass even against the buggy
+    clamp-based version. Two pixels in, the left axis is the strict minimum
+    and the infeasible-axis logic is genuinely exercised."""
     state.step(C.PHYSICS_DT, FIRE)
     state.paddle.center_x = C.PLAYFIELD_L + state.paddle.width / 2
     ball = state.balls[0]
     ball.stuck = False
-    ball.pos = Vec2(C.PLAYFIELD_L + C.BALL_RADIUS, 860.0)
+    ball.pos = Vec2(C.PLAYFIELD_L + 2.0, 860.0)
     ball.vel = Vec2(0.0, 0.0)
 
     state.step(C.PHYSICS_DT, HOLD)
