@@ -102,7 +102,7 @@ def silver_hits_for_level(level_number: int) -> int:
     return C.SILVER_HITS
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class Brick:
     col: int
     row: int

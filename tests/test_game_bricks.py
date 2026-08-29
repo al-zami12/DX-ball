@@ -1,11 +1,9 @@
-import pytest
-
 from conftest import make_state
 
 from dxball.core import constants as C
 from dxball.core.entities import BRICK_POINTS, BrickKind
 from dxball.core.events import BrickDestroyed, BrickHit
-from dxball.core.game import InputState, Phase
+from dxball.core.game import InputState
 from dxball.core.vector import Vec2
 
 FIRE = InputState(fire=True)
@@ -152,12 +150,32 @@ def test_chain_terminates_and_does_not_double_count():
 
 
 def test_the_nearer_of_two_bricks_is_the_one_hit():
-    """Earliest-wins ordering: an overlap test would resolve in list order."""
+    """Earliest-wins ordering. Both bricks must be candidates in the SAME
+    sweep for there to be an ordering decision at all -- at a normal 3.5 px
+    sub-step only the near one is ever in reach, so this queries
+    _earliest_hit with a window long enough that both return a Hit. The
+    farther brick is deliberately EARLIER in state.bricks, so an
+    implementation resolving by list order picks the wrong one."""
     stacked = "# name: T\n# speed: 1.0\n......R......\n......O......\n"
     state = make_state(stacked)
-    lower = max(state.bricks, key=lambda b: b.row)
-    aim_at(state, lower)
-    run(state, 8)
-    assert lower not in state.bricks
-    assert len(state.bricks) == 1
-    assert state.bricks[0].kind is BrickKind.RED
+    state.step(C.PHYSICS_DT, FIRE)
+
+    red = next(b for b in state.bricks if b.kind is BrickKind.RED)
+    orange = next(b for b in state.bricks if b.kind is BrickKind.ORANGE)
+    assert state.bricks.index(red) < state.bricks.index(orange), (
+        "fixture assumption: the farther brick must come first in the list"
+    )
+
+    ball = state.balls[0]
+    left, _, right, bottom = orange.aabb()
+    ball.pos = Vec2((left + right) / 2, bottom + ball.radius + 5.0)
+    ball.vel = Vec2(0.0, -state.ball_speed)
+
+    hit, handler = state._earliest_hit(ball, 1.0)
+    assert hit is not None
+    events = []
+    handler(ball, hit, events)
+
+    assert any(isinstance(e, BrickDestroyed) and e.kind is BrickKind.ORANGE
+               for e in events), "the nearer brick was not the one struck"
+    assert not red.destroyed
