@@ -214,3 +214,24 @@ def test_a_ball_clipping_the_paddle_side_is_pushed_sideways_not_upward(state):
     assert state.balls[0].pos.y == pytest.approx(860.0), (
         "side overlap was resolved vertically instead of horizontally"
     )
+
+
+def test_a_ball_squeezed_between_the_wall_and_the_paddle_is_not_buried(state):
+    """With the paddle flush to a wall there is no room for a sideways push,
+    so the resolver must choose a vertical axis instead. Forcing the side
+    push (or clamping it to the playfield) buries the ball inside the paddle,
+    where the sweep's already-overlapping rule means it is never batted again
+    and it tunnels straight through."""
+    state.step(C.PHYSICS_DT, FIRE)
+    state.paddle.center_x = C.PLAYFIELD_L + state.paddle.width / 2
+    ball = state.balls[0]
+    ball.stuck = False
+    ball.pos = Vec2(C.PLAYFIELD_L + C.BALL_RADIUS, 860.0)
+    ball.vel = Vec2(0.0, 0.0)
+
+    state.step(C.PHYSICS_DT, HOLD)
+
+    left, top, right, bottom = state.paddle.aabb()
+    ball = state.balls[0]
+    inside = (left < ball.pos.x < right) and (top < ball.pos.y < bottom)
+    assert not inside, f"ball buried inside the paddle at {ball.pos}"
