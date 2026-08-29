@@ -129,6 +129,10 @@ class GameState:
     def step(self, dt: float, inputs: InputState) -> list[Event]:
         events: list[Event] = []
         if dt <= 0.0 or self.phase in (Phase.LEVEL_COMPLETE, Phase.GAME_OVER):
+            # Keep edge-detection current even on frames we do not simulate,
+            # or a fire key held across a phase transition reads as a fresh
+            # press on the next live frame and auto-launches the serve.
+            self._fire_was_down = inputs.fire
             return events
 
         self._move_paddle(dt, inputs)
@@ -182,6 +186,12 @@ class GameState:
             remaining -= hit.t
             if remaining <= C.EPSILON:
                 return
+        else:
+            # Budget exhausted with impacts still pending. Forfeit the leftover
+            # motion rather than advancing without collision checks: losing
+            # <=3.5 px of travel once is far safer than tunnelling into a
+            # surface, which is permanent.
+            return
         ball.pos = ball.pos + ball.vel * remaining
 
     def _earliest_hit(self, ball: Ball, max_t: float):
@@ -214,12 +224,12 @@ class GameState:
 
     def _on_paddle(self, ball: Ball, hit: Hit, events: list[Event]) -> None:
         if hit.normal.y >= 0.0:
-            # Struck the top face (normal points up, i.e. -y) only.
+            # Side or bottom face: plain mirror reflection.
             ball.vel = reflect(ball.vel, hit.normal)
         else:
             ball.vel = paddle_bounce_velocity(
                 hit.point.x, self.paddle.center_x,
-                self.paddle.width, ball.vel.length(),
+                self.paddle.width, self.ball_speed,
             )
         events.append(PaddleBounce(pos=hit.point))
 
@@ -227,11 +237,12 @@ class GameState:
         """Recover from the paddle moving INTO a ball.
 
         sweep_circle_aabb only sees the ball's velocity, so a laterally moving
-        paddle can engulf a ball without ever registering a hit. Left alone the
-        ball falls straight through. Lift it clear and bounce it as if struck.
+        paddle can engulf a ball without ever registering a hit; left alone the
+        paddle passes straight through it. Resolve by minimum translation:
+        push the ball out along whichever axis it is least deep into, so a
+        side clip is shoved sideways rather than scooped onto the paddle top.
 
-        Task 11 will need to honour the CATCH power-up here as well; catch
-        does not exist yet, so a plain bounce is correct for now.
+        Task 11 must honour the CATCH power-up in the top-face branch below.
         """
         left, top, right, bottom = self.paddle.aabb()
         for ball in self.balls:
@@ -243,12 +254,36 @@ class GameState:
             dy = ball.pos.y - nearest_y
             if dx * dx + dy * dy >= ball.radius * ball.radius:
                 continue
-            ball.pos = Vec2(ball.pos.x, top - ball.radius)
-            ball.vel = paddle_bounce_velocity(
-                ball.pos.x, self.paddle.center_x,
-                self.paddle.width, self.ball_speed,
-            )
-            events.append(PaddleBounce(pos=ball.pos))
+
+            out_top = ball.pos.y - (top - ball.radius)
+            out_bottom = (bottom + ball.radius) - ball.pos.y
+            out_left = ball.pos.x - (left - ball.radius)
+            out_right = (right + ball.radius) - ball.pos.x
+            least = min(out_top, out_bottom, out_left, out_right)
+
+            if least == out_top:
+                ball.pos = Vec2(ball.pos.x, top - ball.radius)
+                ball.vel = paddle_bounce_velocity(
+                    ball.pos.x, self.paddle.center_x,
+                    self.paddle.width, self.ball_speed,
+                )
+                events.append(PaddleBounce(pos=ball.pos))
+            elif least == out_bottom:
+                # Below the paddle and on its way out. Push clear and let it
+                # go -- rescuing a ball from under the paddle is not a save.
+                ball.pos = Vec2(ball.pos.x, bottom + ball.radius)
+                if ball.vel.y < 0.0:
+                    ball.vel = Vec2(ball.vel.x, -ball.vel.y)
+            elif least == out_left:
+                ball.pos = Vec2(left - ball.radius, ball.pos.y)
+                if ball.vel.x > 0.0:
+                    ball.vel = Vec2(-ball.vel.x, ball.vel.y)
+                events.append(PaddleBounce(pos=ball.pos))
+            else:
+                ball.pos = Vec2(right + ball.radius, ball.pos.y)
+                if ball.vel.x < 0.0:
+                    ball.vel = Vec2(-ball.vel.x, ball.vel.y)
+                events.append(PaddleBounce(pos=ball.pos))
 
     def _cull_lost_balls(self, events: list[Event]) -> None:
         surviving: list[Ball] = []

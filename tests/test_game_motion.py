@@ -124,13 +124,12 @@ def test_a_step_of_zero_time_changes_nothing(state):
     assert (state.paddle.center_x, state.balls[0].pos) == before
 
 
-def test_paddle_sliding_into_a_ball_bounces_it_instead_of_swallowing_it(state):
+def test_paddle_sliding_into_a_ball_never_passes_through_it(state):
     """The sweep only sees the ball's velocity, but the paddle moves 5.17 px
-    per step and can engulf a ball that is beside it. sweep_circle_aabb then
-    correctly reports no hit (the ball is already overlapping), so without an
-    overlap-recovery path the paddle passes straight through and the ball is
-    lost. Reachable whenever a ball falls just past the paddle edge and the
-    player slides toward it."""
+    per step and can engulf a ball beside it; sweep_circle_aabb then reports
+    no hit (already overlapping) and the paddle would slide straight through.
+    The invariant is interaction, not rescue -- a side clip is shoved sideways
+    and may still be lost, which is the correct outcome."""
     state.step(C.PHYSICS_DT, FIRE)
     state.paddle.center_x = 300.0
     ball = state.balls[0]
@@ -138,10 +137,33 @@ def test_paddle_sliding_into_a_ball_bounces_it_instead_of_swallowing_it(state):
     ball.pos = Vec2(362.0, 858.0)
     ball.vel = Vec2(0.0, state.ball_speed)
 
-    events = run(state, 25, RIGHT)
+    events = []
+    for _ in range(25):
+        events.extend(state.step(C.PHYSICS_DT, RIGHT))
+        for b in state.balls:
+            left, top, right, bottom = state.paddle.aabb()
+            inside = (left < b.pos.x < right) and (top < b.pos.y < bottom)
+            assert not inside, "ball centre ended up inside the paddle"
 
-    assert not any(isinstance(e, BallLost) for e in events), (
-        "paddle swallowed the ball instead of bouncing it"
+    assert any(isinstance(e, PaddleBounce) for e in events), (
+        "paddle passed through the ball without interacting with it"
     )
-    assert state.balls, "ball left play"
-    assert state.balls[0].vel.y < 0.0, "ball was not sent back upward"
+
+
+def test_a_ball_engulfed_from_above_is_lifted_and_bounced(state):
+    """When the top face is the least-penetrated, the ball is scooped onto the
+    paddle and served back up with the paddle-relative angle."""
+    state.step(C.PHYSICS_DT, FIRE)
+    state.paddle.center_x = 300.0
+    ball = state.balls[0]
+    ball.stuck = False
+    ball.pos = Vec2(300.0, 850.0)
+    ball.vel = Vec2(0.0, state.ball_speed)
+
+    events = state.step(C.PHYSICS_DT, HOLD)
+
+    assert any(isinstance(e, PaddleBounce) for e in events)
+    assert state.balls[0].vel.y < 0.0
+    assert state.balls[0].pos.y == pytest.approx(
+        state.paddle.aabb()[1] - C.BALL_RADIUS
+    )

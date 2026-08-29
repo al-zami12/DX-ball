@@ -17,7 +17,7 @@ from dxball.core.vector import Vec2
 @dataclass(frozen=True, slots=True)
 class Hit:
     t: float
-    """Fraction of the queried motion consumed before impact."""
+    """Time of impact, in the same units as `vel` and `max_t` (seconds)."""
     normal: Vec2
     """Unit outward normal of the face struck."""
     point: Vec2
