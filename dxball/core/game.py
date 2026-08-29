@@ -18,10 +18,12 @@ from dxball.core.collision import (
     sweep_circle_aabb,
 )
 from dxball.core.entities import (
-    BRICK_POINTS, Ball, Brick, BrickKind, Capsule, Laser, Paddle, PowerUpKind,
+    BRICK_POINTS, OPPOSITE, POWERUP_WEIGHTS, TIMED_POWERUPS, Ball, Brick,
+    BrickKind, Capsule, Laser, Paddle, PowerUpKind,
 )
 from dxball.core.events import (
-    BallLost, BrickDestroyed, BrickHit, Event, PaddleBounce, WallBounce,
+    BallLost, BrickDestroyed, BrickHit, Event, PaddleBounce, PowerUpCollected,
+    PowerUpExpired, PowerUpSpawned, WallBounce,
 )
 from dxball.core.level import Level
 from dxball.core.vector import Vec2
@@ -143,9 +145,11 @@ class GameState:
 
         self._move_paddle(dt, inputs)
         self._handle_fire(inputs, events)
+        self._tick_timers(dt, events)
         for ball in list(self.balls):
             self._advance_ball(ball, dt, events)
         self._resolve_paddle_overlap(events)
+        self._move_capsules(dt, events)
         self._cull_lost_balls(events)
         return events
 
@@ -395,6 +399,7 @@ class GameState:
         events.append(BrickDestroyed(pos=brick.center(), kind=brick.kind,
                                      points=points))
         self._award(points, events)
+        self._maybe_drop_capsule(brick.center(), events)
 
     def _remove_brick(self, brick: Brick) -> None:
         """Take a brick out of play. Gold never reaches here -- the guard is
@@ -410,3 +415,86 @@ class GameState:
         """Extra-life bookkeeping lives here so no caller can forget it.
         Task 12 extends this with the ExtraLife emission."""
         self.score += points
+
+    # --- power-ups ----------------------------------------------------
+
+    def _roll_powerup_kind(self) -> PowerUpKind:
+        kinds = list(POWERUP_WEIGHTS)
+        weights = [POWERUP_WEIGHTS[k] for k in kinds]
+        return self.rng.choices(kinds, weights=weights, k=1)[0]
+
+    def _maybe_drop_capsule(self, pos: Vec2, events: list[Event]) -> None:
+        if len(self.capsules) >= C.CAPSULE_MAX_IN_FLIGHT:
+            return
+        if self.rng.random() >= C.CAPSULE_DROP_CHANCE:
+            return
+        kind = self._roll_powerup_kind()
+        self.capsules.append(Capsule(pos=pos, kind=kind))
+        events.append(PowerUpSpawned(pos=pos, kind=kind))
+
+    def _move_capsules(self, dt: float, events: list[Event]) -> None:
+        paddle_box = self.paddle.aabb()
+        surviving: list[Capsule] = []
+        for capsule in self.capsules:
+            capsule.pos = capsule.pos + Vec2(0.0, C.CAPSULE_FALL_SPEED * dt)
+            if _boxes_overlap(capsule.aabb(), paddle_box):
+                self._collect(capsule.kind, events)
+                continue
+            if capsule.pos.y - C.CAPSULE_H / 2 > C.PLAYFIELD_B:
+                continue
+            surviving.append(capsule)
+        self.capsules = surviving
+
+    def _collect(self, kind: PowerUpKind, events: list[Event]) -> None:
+        events.append(PowerUpCollected(kind=kind))
+
+        opposite = OPPOSITE.get(kind)
+        if opposite is not None and opposite in self.timers:
+            del self.timers[opposite]
+            events.append(PowerUpExpired(kind=opposite))
+            self._sync_after_timer_change()
+            return  # cancellation consumes the capsule; nothing else applies
+
+        if kind in TIMED_POWERUPS:
+            self.timers[kind] = C.POWERUP_DURATION
+            self._sync_after_timer_change()
+            return
+
+        self._apply_instant(kind, events)
+
+    def _apply_instant(self, kind: PowerUpKind, events: list[Event]) -> None:
+        """Task 12 extends this with EXTRA_LIFE, WARP and SKULL; Task 11 with
+        MULTI_BALL."""
+        if kind is PowerUpKind.POINTS_1000:
+            self._award(1000, events)
+
+    def _tick_timers(self, dt: float, events: list[Event]) -> None:
+        if not self.timers:
+            return
+        expired: list[PowerUpKind] = []
+        for kind in list(self.timers):
+            self.timers[kind] -= dt
+            if self.timers[kind] <= 0.0:
+                expired.append(kind)
+        for kind in expired:
+            del self.timers[kind]
+            events.append(PowerUpExpired(kind=kind))
+        if expired:
+            self._sync_after_timer_change()
+
+    def _sync_after_timer_change(self) -> None:
+        """Paddle width and ball speed are derived from the active timers, so
+        re-derive them whenever the timer set changes."""
+        self.paddle.width = self.paddle_width
+        half = self.paddle.width / 2
+        self.paddle.center_x = max(C.PLAYFIELD_L + half,
+                                   min(C.PLAYFIELD_R - half, self.paddle.center_x))
+        speed = self.ball_speed
+        for ball in self.balls:
+            if not ball.stuck and ball.vel.length() > C.EPSILON:
+                ball.vel = ball.vel.with_speed(speed)
+
+
+def _boxes_overlap(a: tuple[float, float, float, float],
+                   b: tuple[float, float, float, float]) -> bool:
+    return not (a[2] <= b[0] or a[0] >= b[2] or a[3] <= b[1] or a[1] >= b[3])

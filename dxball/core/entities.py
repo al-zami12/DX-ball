@@ -168,6 +168,22 @@ class Capsule:
         )
 
 
+POWERUP_WEIGHTS: dict[PowerUpKind, float] = {
+    PowerUpKind.EXPAND: 12.0,
+    PowerUpKind.MULTI_BALL: 11.0,
+    PowerUpKind.CATCH: 9.0,
+    PowerUpKind.LASER: 9.0,
+    PowerUpKind.SLOW: 9.0,
+    PowerUpKind.POWER_BALL: 7.0,
+    PowerUpKind.POINTS_1000: 8.0,
+    PowerUpKind.EXTRA_LIFE: 3.0,
+    PowerUpKind.WARP: 2.0,
+    PowerUpKind.SHRINK: 9.0,
+    PowerUpKind.FAST: 8.0,
+    PowerUpKind.SKULL: 5.0,
+}
+
+
 @dataclass(slots=True)
 class Laser:
     pos: Vec2
