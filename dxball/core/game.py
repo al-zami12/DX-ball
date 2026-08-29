@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum, auto
 
@@ -15,8 +16,12 @@ from dxball.core.collision import (
     reflect,
     sweep_circle_aabb,
 )
-from dxball.core.entities import Ball, Brick, Capsule, Laser, Paddle, PowerUpKind
-from dxball.core.events import BallLost, Event, PaddleBounce, WallBounce
+from dxball.core.entities import (
+    BRICK_POINTS, Ball, Brick, BrickKind, Capsule, Laser, Paddle, PowerUpKind,
+)
+from dxball.core.events import (
+    BallLost, BrickDestroyed, BrickHit, Event, PaddleBounce, WallBounce,
+)
 from dxball.core.level import Level
 from dxball.core.vector import Vec2
 
@@ -216,6 +221,8 @@ class GameState:
                 C.PLAYFIELD_R + far, C.PLAYFIELD_B + far), self._on_wall)
         yield ((C.PLAYFIELD_L - far, C.PLAYFIELD_T - far,
                 C.PLAYFIELD_R + far, C.PLAYFIELD_T), self._on_wall)
+        for brick in self.bricks:
+            yield (brick.aabb(), self._make_brick_handler(brick))
         yield (self.paddle.aabb(), self._on_paddle)
 
     def _on_wall(self, ball: Ball, hit: Hit, events: list[Event]) -> None:
@@ -311,3 +318,86 @@ class GameState:
             else:
                 surviving.append(ball)
         self.balls = surviving
+
+    def _make_brick_handler(self, brick: Brick):
+        def handler(ball: Ball, hit: Hit, events: list[Event]) -> None:
+            ball.vel = reflect(ball.vel, hit.normal)
+            self._damage_brick(brick, events)
+        return handler
+
+    def _damage_brick(self, brick: Brick, events: list[Event]) -> None:
+        """Apply one hit. Gold absorbs it; explosives detonate; others chip."""
+        if brick.destroyed:
+            return
+        if brick.is_indestructible:
+            events.append(BrickHit(pos=brick.center(), kind=brick.kind))
+            return
+        if brick.kind is BrickKind.EXPLOSIVE:
+            self._detonate(brick, events)
+            return
+
+        brick.hits_left -= 1
+        if brick.hits_left > 0:
+            events.append(BrickHit(pos=brick.center(), kind=brick.kind))
+            return
+
+        points = BRICK_POINTS[brick.kind]
+        self._remove_brick(brick)
+        events.append(BrickDestroyed(pos=brick.center(), kind=brick.kind,
+                                     points=points))
+        self._award(points, events)
+
+    def _detonate(self, origin: Brick, events: list[Event]) -> None:
+        """Breadth-first chain; every brick detonates at most once, which is
+        what makes cyclic layouts terminate (spec section 4)."""
+        queue: deque[Brick] = deque([origin])
+        detonated: set[int] = {id(origin)}
+
+        while queue:
+            bomb = queue.popleft()
+            if bomb.destroyed:
+                continue
+            points = BRICK_POINTS[bomb.kind]
+            self._remove_brick(bomb)
+            events.append(BrickDestroyed(pos=bomb.center(), kind=bomb.kind,
+                                         points=points))
+            self._award(points, events)
+
+            for dcol in (-1, 0, 1):
+                for drow in (-1, 0, 1):
+                    if dcol == 0 and drow == 0:
+                        continue
+                    neighbour = self._grid.get((bomb.col + dcol, bomb.row + drow))
+                    if neighbour is None or neighbour.destroyed:
+                        continue
+                    if neighbour.is_indestructible:
+                        continue  # blasts never remove gold
+                    if neighbour.kind is BrickKind.EXPLOSIVE:
+                        if id(neighbour) not in detonated:
+                            detonated.add(id(neighbour))
+                            queue.append(neighbour)
+                        continue
+                    neighbour.hits_left -= 1
+                    if neighbour.hits_left > 0:
+                        events.append(BrickHit(pos=neighbour.center(),
+                                               kind=neighbour.kind))
+                        continue
+                    n_points = BRICK_POINTS[neighbour.kind]
+                    self._remove_brick(neighbour)
+                    events.append(BrickDestroyed(pos=neighbour.center(),
+                                                 kind=neighbour.kind,
+                                                 points=n_points))
+                    self._award(n_points, events)
+
+    def _remove_brick(self, brick: Brick) -> None:
+        brick.destroyed = True
+        self._grid.pop((brick.col, brick.row), None)
+        try:
+            self.bricks.remove(brick)
+        except ValueError:
+            pass
+
+    def _award(self, points: int, events: list[Event]) -> None:
+        """Extra-life bookkeeping lives here so no caller can forget it.
+        Task 12 replaces the body's pass with the ExtraLife emission."""
+        self.score += points
