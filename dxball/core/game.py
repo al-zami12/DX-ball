@@ -1,0 +1,260 @@
+"""The simulation. Imports no pygame, opens no window, plays no sound."""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass
+from enum import Enum, auto
+
+from dxball.core import constants as C
+from dxball.core.collision import (
+    Hit,
+    apply_shallow_angle_guard,
+    launch_velocity,
+    paddle_bounce_velocity,
+    reflect,
+    sweep_circle_aabb,
+)
+from dxball.core.entities import Ball, Brick, Capsule, Laser, Paddle, PowerUpKind
+from dxball.core.events import BallLost, Event, PaddleBounce, WallBounce
+from dxball.core.level import Level
+from dxball.core.vector import Vec2
+
+
+class Phase(Enum):
+    SERVING = auto()
+    PLAYING = auto()
+    LEVEL_COMPLETE = auto()
+    GAME_OVER = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class InputState:
+    left: bool = False
+    right: bool = False
+    fire: bool = False
+    """Held state of the fire key. Edge detection happens inside GameState."""
+
+
+PLAYFIELD_CENTER_X = (C.PLAYFIELD_L + C.PLAYFIELD_R) / 2
+
+
+class GameState:
+    def __init__(self, levels: list[Level], rng: random.Random | None = None) -> None:
+        if not levels:
+            raise ValueError("GameState requires at least one level")
+        self.levels = levels
+        self.rng = rng if rng is not None else random.Random()
+
+        self.level_index = 0
+        self.cycle = 0
+        self.score = 0
+        self.lives = C.STARTING_LIVES
+        self.phase = Phase.SERVING
+
+        self.paddle = Paddle(center_x=PLAYFIELD_CENTER_X)
+        self.balls: list[Ball] = []
+        self.bricks: list[Brick] = []
+        self.capsules: list[Capsule] = []
+        self.lasers: list[Laser] = []
+        self.timers: dict[PowerUpKind, float] = {}
+
+        self._grid: dict[tuple[int, int], Brick] = {}
+        self._paddle_dir = 0
+        self._fire_was_down = False
+        self._next_extra_life = C.EXTRA_LIFE_INTERVAL
+
+        self._load_level(0)
+
+    # --- derived state ----------------------------------------------------
+
+    @property
+    def level(self) -> Level:
+        return self.levels[self.level_index]
+
+    @property
+    def level_number(self) -> int:
+        return self.level_index + 1
+
+    @property
+    def speed_multiplier(self) -> float:
+        return self.level.speed * (1.0 + self.cycle * C.ENDLESS_SPEED_STEP)
+
+    @property
+    def ball_speed(self) -> float:
+        speed = C.BALL_BASE_SPEED * self.speed_multiplier
+        if PowerUpKind.SLOW in self.timers:
+            speed *= C.SLOW_FACTOR
+        elif PowerUpKind.FAST in self.timers:
+            speed *= C.FAST_FACTOR
+        return speed
+
+    @property
+    def paddle_width(self) -> float:
+        if PowerUpKind.EXPAND in self.timers:
+            return C.PADDLE_W_WIDE
+        if PowerUpKind.SHRINK in self.timers:
+            return C.PADDLE_W_NARROW
+        return C.PADDLE_W_NORMAL
+
+    # --- level and serve setup -------------------------------------------
+
+    def _load_level(self, index: int) -> None:
+        self.level_index = index
+        level = self.levels[index]
+        self.bricks = [
+            Brick(col=b.col, row=b.row, kind=b.kind, hits_left=b.hits_left)
+            for b in level.bricks
+        ]
+        self._grid = {(b.col, b.row): b for b in self.bricks}
+        self.capsules.clear()
+        self.lasers.clear()
+        self.timers.clear()
+        self._serve()
+
+    def _serve(self) -> None:
+        self.paddle.width = self.paddle_width
+        self.balls = [
+            Ball(
+                pos=Vec2(self.paddle.center_x, C.PADDLE_Y - C.PADDLE_H / 2 - C.BALL_RADIUS),
+                vel=Vec2(0.0, 0.0),
+                stuck=True,
+                stuck_offset=0.0,
+            )
+        ]
+        self.phase = Phase.SERVING
+
+    # --- the step ---------------------------------------------------------
+
+    def step(self, dt: float, inputs: InputState) -> list[Event]:
+        events: list[Event] = []
+        if dt <= 0.0 or self.phase in (Phase.LEVEL_COMPLETE, Phase.GAME_OVER):
+            return events
+
+        self._move_paddle(dt, inputs)
+        self._handle_fire(inputs, events)
+        for ball in list(self.balls):
+            self._advance_ball(ball, dt, events)
+        self._resolve_paddle_overlap(events)
+        self._cull_lost_balls(events)
+        return events
+
+    def _move_paddle(self, dt: float, inputs: InputState) -> None:
+        direction = (1 if inputs.right else 0) - (1 if inputs.left else 0)
+        self._paddle_dir = direction
+        self.paddle.width = self.paddle_width
+        self.paddle.center_x += direction * C.PADDLE_SPEED * dt
+
+        half = self.paddle.width / 2
+        self.paddle.center_x = max(C.PLAYFIELD_L + half,
+                                   min(C.PLAYFIELD_R - half, self.paddle.center_x))
+
+        rest_y = C.PADDLE_Y - C.PADDLE_H / 2 - C.BALL_RADIUS
+        for ball in self.balls:
+            if ball.stuck:
+                ball.pos = Vec2(self.paddle.center_x + ball.stuck_offset, rest_y)
+
+    def _handle_fire(self, inputs: InputState, events: list[Event]) -> None:
+        pressed = inputs.fire and not self._fire_was_down
+        self._fire_was_down = inputs.fire
+        if not pressed:
+            return
+        launched = False
+        for ball in self.balls:
+            if ball.stuck:
+                ball.stuck = False
+                ball.vel = launch_velocity(self.ball_speed, self._paddle_dir)
+                launched = True
+        if launched:
+            self.phase = Phase.PLAYING
+
+    def _advance_ball(self, ball: Ball, dt: float, events: list[Event]) -> None:
+        if ball.stuck:
+            return
+        remaining = dt
+        for _ in range(C.MAX_IMPACTS_PER_STEP):
+            hit, handler = self._earliest_hit(ball, remaining)
+            if hit is None:
+                break
+            ball.pos = hit.point
+            handler(ball, hit, events)
+            ball.vel = apply_shallow_angle_guard(ball.vel)
+            remaining -= hit.t
+            if remaining <= C.EPSILON:
+                return
+        ball.pos = ball.pos + ball.vel * remaining
+
+    def _earliest_hit(self, ball: Ball, max_t: float):
+        """Return (hit, handler) for the first surface struck, or (None, None).
+
+        Tasks 9 and 11 extend this with bricks; keeping the search in one
+        place is what makes 'earliest wins' true across all surface types.
+        """
+        best: Hit | None = None
+        best_handler = None
+        for box, handler in self._collidable_surfaces():
+            hit = sweep_circle_aabb(ball.pos, ball.vel, ball.radius, box, max_t)
+            if hit is not None and (best is None or hit.t < best.t):
+                best, best_handler = hit, handler
+        return best, best_handler
+
+    def _collidable_surfaces(self):
+        far = 10_000.0
+        yield ((C.PLAYFIELD_L - far, C.PLAYFIELD_T - far,
+                C.PLAYFIELD_L, C.PLAYFIELD_B + far), self._on_wall)
+        yield ((C.PLAYFIELD_R, C.PLAYFIELD_T - far,
+                C.PLAYFIELD_R + far, C.PLAYFIELD_B + far), self._on_wall)
+        yield ((C.PLAYFIELD_L - far, C.PLAYFIELD_T - far,
+                C.PLAYFIELD_R + far, C.PLAYFIELD_T), self._on_wall)
+        yield (self.paddle.aabb(), self._on_paddle)
+
+    def _on_wall(self, ball: Ball, hit: Hit, events: list[Event]) -> None:
+        ball.vel = reflect(ball.vel, hit.normal)
+        events.append(WallBounce(pos=hit.point))
+
+    def _on_paddle(self, ball: Ball, hit: Hit, events: list[Event]) -> None:
+        if hit.normal.y >= 0.0:
+            # Struck the top face (normal points up, i.e. -y) only.
+            ball.vel = reflect(ball.vel, hit.normal)
+        else:
+            ball.vel = paddle_bounce_velocity(
+                hit.point.x, self.paddle.center_x,
+                self.paddle.width, ball.vel.length(),
+            )
+        events.append(PaddleBounce(pos=hit.point))
+
+    def _resolve_paddle_overlap(self, events: list[Event]) -> None:
+        """Recover from the paddle moving INTO a ball.
+
+        sweep_circle_aabb only sees the ball's velocity, so a laterally moving
+        paddle can engulf a ball without ever registering a hit. Left alone the
+        ball falls straight through. Lift it clear and bounce it as if struck.
+
+        Task 11 will need to honour the CATCH power-up here as well; catch
+        does not exist yet, so a plain bounce is correct for now.
+        """
+        left, top, right, bottom = self.paddle.aabb()
+        for ball in self.balls:
+            if ball.stuck:
+                continue
+            nearest_x = max(left, min(right, ball.pos.x))
+            nearest_y = max(top, min(bottom, ball.pos.y))
+            dx = ball.pos.x - nearest_x
+            dy = ball.pos.y - nearest_y
+            if dx * dx + dy * dy >= ball.radius * ball.radius:
+                continue
+            ball.pos = Vec2(ball.pos.x, top - ball.radius)
+            ball.vel = paddle_bounce_velocity(
+                ball.pos.x, self.paddle.center_x,
+                self.paddle.width, self.ball_speed,
+            )
+            events.append(PaddleBounce(pos=ball.pos))
+
+    def _cull_lost_balls(self, events: list[Event]) -> None:
+        surviving: list[Ball] = []
+        for ball in self.balls:
+            if ball.pos.y - ball.radius > C.PLAYFIELD_B:
+                events.append(BallLost(pos=ball.pos))
+            else:
+                surviving.append(ball)
+        self.balls = surviving
