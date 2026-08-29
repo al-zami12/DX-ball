@@ -49,24 +49,44 @@ def test_no_brick_sits_outside_the_grid(levels):
             assert 0 <= brick.row < C.GRID_ROWS_MAX
 
 
-def test_gold_bricks_never_seal_off_the_playfield(levels):
-    """A full-width gold row with destructible bricks above it makes those
-    bricks unreachable, which is unclearable in a way the parser's
-    destructible-count check cannot see."""
+def test_every_destructible_brick_is_reachable(levels):
+    """General enclosure check. The ball can pass through empty cells and
+    through cells it has cleared, but never through gold. So a destructible
+    brick is reachable exactly when it connects to the outside of the grid
+    through non-gold cells. This catches any enclosure shape -- side walls,
+    partial-width boxes, pockets -- not just a full-width gold row."""
+    from collections import deque
+
     for level in levels:
-        gold_rows = {
-            row
-            for row in range(C.GRID_ROWS_MAX)
-            if sum(1 for b in level.bricks
-                   if b.row == row and b.is_indestructible) == C.GRID_COLS
-        }
-        for brick in level.bricks:
-            if brick.is_indestructible:
-                continue
-            assert not any(brick.row < gold_row for gold_row in gold_rows), (
-                f"{level.name}: destructible brick at row {brick.row} is sealed "
-                f"behind a full gold row"
-            )
+        gold = {(b.col, b.row) for b in level.bricks if b.is_indestructible}
+        rows = max(b.row for b in level.bricks) + 1
+
+        seen: set[tuple[int, int]] = set()
+        queue: deque[tuple[int, int]] = deque()
+        for col in range(-1, C.GRID_COLS + 1):
+            for row in (-1, rows):
+                seen.add((col, row))
+                queue.append((col, row))
+
+        while queue:
+            col, row = queue.popleft()
+            for dcol, drow in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nxt = (col + dcol, row + drow)
+                if not (-1 <= nxt[0] <= C.GRID_COLS and -1 <= nxt[1] <= rows):
+                    continue
+                if nxt in seen or nxt in gold:
+                    continue
+                seen.add(nxt)
+                queue.append(nxt)
+
+        stranded = [
+            b for b in level.bricks
+            if not b.is_indestructible and (b.col, b.row) not in seen
+        ]
+        assert not stranded, (
+            f"{level.name}: {len(stranded)} destructible brick(s) sealed behind "
+            f"gold and unreachable, e.g. col={stranded[0].col} row={stranded[0].row}"
+        )
 
 
 def test_later_levels_are_not_trivially_small(levels):
