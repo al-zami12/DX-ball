@@ -118,6 +118,10 @@ def test_no_laser_without_the_powerup(state):
 
 
 def test_power_ball_smashes_through_without_deflecting(rng):
+    """The 25-step window matters: the brick column sits only ~42 px below the
+    ceiling, so the ball clears all three bricks by step 16 and then bounces
+    off the ceiling at step 34. Asserting after that reads a legitimate wall
+    bounce as a failure to pierce."""
     state = make_state(COLUMN, rng=rng)
     state.step(C.PHYSICS_DT, FIRE)
     grant(state, PowerUpKind.POWER_BALL)
@@ -126,7 +130,7 @@ def test_power_ball_smashes_through_without_deflecting(rng):
     ball = state.balls[0]
     ball.pos = Vec2((left + right) / 2, bottom + ball.radius + 2.0)
     ball.vel = Vec2(0.0, -state.ball_speed)
-    run(state, 60)
+    run(state, 25)
     assert state.balls[0].vel.y < 0.0  # never turned around
     assert len(state.bricks) < 3
 
@@ -142,17 +146,21 @@ def test_power_ball_still_bounces_off_walls(state):
 
 
 def test_power_ball_does_not_pass_through_gold(rng):
-    state = make_state("# name: T\n# speed: 1.0\n......#......\n", rng=rng)
+    """Power ball pierces destructible bricks but must still bounce off gold.
+    The level needs at least one destructible brick or the parser rejects it
+    as unclearable, so a lone red sits at column 0, well away from the gold
+    the ball is aimed at."""
+    state = make_state("# name: T\n# speed: 1.0\nR.....#......\n", rng=rng)
     state.step(C.PHYSICS_DT, FIRE)
     grant(state, PowerUpKind.POWER_BALL)
-    gold = state.bricks[0]
+    gold = next(b for b in state.bricks if b.is_indestructible)
     left, _, right, bottom = gold.aabb()
     ball = state.balls[0]
     ball.pos = Vec2((left + right) / 2, bottom + ball.radius + 2.0)
     ball.vel = Vec2(0.0, -state.ball_speed)
     run(state, 30)
-    assert state.balls[0].vel.y > 0.0
-    assert len(state.bricks) == 1
+    assert state.balls[0].vel.y > 0.0, "power ball punched through gold"
+    assert gold in state.bricks, "gold was destroyed"
 
 
 def test_power_ball_through_hardened_silver_does_not_freeze(rng):
