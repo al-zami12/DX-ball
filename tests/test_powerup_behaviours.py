@@ -38,6 +38,19 @@ def test_multi_ball_gives_the_new_balls_distinct_directions(state):
     grant(state, PowerUpKind.MULTI_BALL)
     headings = {round(b.vel.x, 4) for b in state.balls}
     assert len(headings) == 3
+    # Distinct vel.x values alone would pass a bug that fans both children
+    # the same way by different amounts (say +11 and +22 degrees). The
+    # original ball was served with drift=0, i.e. straight up (vel.x == 0),
+    # so the two spawned children must fan symmetrically about that heading.
+    original_vx = next(b.vel.x for b in state.balls
+                       if b.vel.x == pytest.approx(0.0, abs=1e-9))
+    others = sorted(b.vel.x for b in state.balls
+                    if b.vel.x != pytest.approx(0.0, abs=1e-9))
+    assert len(others) == 2
+    assert others[0] == pytest.approx(-others[1]), (
+        "the two new balls should fan symmetrically about the original heading"
+    )
+    assert original_vx == pytest.approx(0.0, abs=1e-9)
 
 
 def test_multi_ball_keeps_every_ball_at_the_current_speed(state):
@@ -165,13 +178,21 @@ def test_power_ball_does_not_pass_through_gold(rng):
 
 def test_power_ball_through_hardened_silver_does_not_freeze(rng):
     """A pierced brick that SURVIVES leaves the ball at the contact point with
-    its velocity still pointing into the brick, so the next sub-step re-hits it
-    at t=0. Each re-hit spends one of MAX_IMPACTS_PER_STEP while advancing the
-    ball almost nothing; if the budget runs out, _advance_ball returns without
-    advancing at all and the ball is frozen. Silver at level 8+ takes three
-    hits, the deepest case in the game."""
-    state = make_state("# name: T\n# speed: 1.0\n.....SSS.....\n",
-                       rng=rng)
+    its velocity still pointing into it, so the next sub-step re-hits at t=0.
+    Each re-hit spends one of MAX_IMPACTS_PER_STEP while advancing the ball
+    almost nothing. Hardened silver (level 8+) takes three hits and is the
+    deepest case the game can produce -- make_state would give level 1 and
+    only two hits, so the level is built directly here."""
+    from dxball.core.game import GameState
+    from dxball.core.level import parse_level
+
+    level = parse_level("# name: T\n# speed: 1.0\n.....SSS.....\n",
+                        source="<hardened>",
+                        level_number=C.SILVER_HARD_FROM_LEVEL)
+    assert level.bricks[0].hits_left == C.SILVER_HITS_HARD, (
+        "fixture assumption: this level must produce hardened silver"
+    )
+    state = GameState([level], rng=rng)
     state.step(C.PHYSICS_DT, FIRE)
     grant(state, PowerUpKind.POWER_BALL)
 

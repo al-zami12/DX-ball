@@ -269,7 +269,8 @@ class GameState:
         push the ball out along whichever axis it is least deep into, so a
         side clip is shoved sideways rather than scooped onto the paddle top.
 
-        Task 11 must honour the CATCH power-up in the top-face branch below.
+        The top-face branch honours CATCH: with it active the ball sticks to
+        the paddle instead of bouncing.
         """
         left, top, right, bottom = self.paddle.aabb()
         for ball in self.balls:
@@ -554,12 +555,16 @@ class GameState:
             laser.pos = laser.pos - Vec2(0.0, C.LASER_SPEED * dt)
             if laser.pos.y + C.LASER_H / 2 < C.PLAYFIELD_T:
                 continue
-            struck = next(
-                (b for b in self.bricks
-                 if _boxes_overlap(laser.aabb(), b.aabb())),
-                None,
-            )
-            if struck is not None:
+            candidates = [b for b in self.bricks
+                          if _boxes_overlap(laser.aabb(), b.aabb())]
+            if candidates:
+                # Pick the nearest brick, not the first in list order. Today
+                # the laser is always consumed in the 26px lower-only band
+                # before it can reach the 8px band where two bricks overlap,
+                # so the two selections cannot currently disagree -- this is
+                # correctness by intent, not a live bug fix. It stays correct
+                # if LASER_H, CELL_H or BRICK_H are ever retuned.
+                struck = max(candidates, key=lambda b: b.row)
                 self._damage_brick(struck, events)
                 continue
             surviving.append(laser)
