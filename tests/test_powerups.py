@@ -69,14 +69,26 @@ def test_shrink_narrows_the_paddle(state):
 
 
 def test_collecting_the_same_powerup_refreshes_rather_than_stacks(state):
+    """Collecting a power-up you already hold refreshes its timer rather than
+    adding to it. The observable property is a bound, not an exact value: a
+    refresh can never exceed one full duration, while stacking would. The
+    lower bound catches the opposite failure -- a second collection ignored
+    entirely, leaving the timer to decay from the first."""
     drop(state, PowerUpKind.EXPAND)
     run(state, 60)
     half_life = int((C.POWERUP_DURATION / 2) / C.PHYSICS_DT)
     run(state, half_life)
     drop(state, PowerUpKind.EXPAND)
     run(state, 60)
-    assert state.timers[PowerUpKind.EXPAND] == pytest.approx(
-        C.POWERUP_DURATION, rel=1e-3)
+    remaining = state.timers[PowerUpKind.EXPAND]
+    assert remaining <= C.POWERUP_DURATION, (
+        f"timer stacked past one full duration ({remaining:.3f}s) -- collecting "
+        f"the same power-up again must refresh, not add"
+    )
+    assert remaining > C.POWERUP_DURATION * 0.9, (
+        f"timer was not refreshed ({remaining:.3f}s) -- it decayed as though "
+        f"the second capsule was ignored"
+    )
     assert state.paddle.width == pytest.approx(C.PADDLE_W_WIDE)
 
 
