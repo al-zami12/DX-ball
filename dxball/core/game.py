@@ -23,8 +23,9 @@ from dxball.core.entities import (
     BrickKind, Capsule, Laser, Paddle, PowerUpKind,
 )
 from dxball.core.events import (
-    BallLost, BrickDestroyed, BrickHit, Event, LaserFired, PaddleBounce,
-    PowerUpCollected, PowerUpExpired, PowerUpSpawned, WallBounce,
+    BallLost, BrickDestroyed, BrickHit, Event, ExtraLife, GameOver, LaserFired,
+    LevelComplete, LifeLost, PaddleBounce, PowerUpCollected, PowerUpExpired,
+    PowerUpSpawned, WallBounce,
 )
 from dxball.core.level import Level
 from dxball.core.vector import Vec2
@@ -153,6 +154,7 @@ class GameState:
         self._move_capsules(dt, events)
         self._move_lasers(dt, events)
         self._cull_lost_balls(events)
+        self._check_level_complete(events)
         return events
 
     def _move_paddle(self, dt: float, inputs: InputState) -> None:
@@ -348,6 +350,44 @@ class GameState:
             else:
                 surviving.append(ball)
         self.balls = surviving
+        if not self.balls:
+            self._lose_life(events)
+
+    def _lose_life(self, events: list[Event]) -> None:
+        if self.phase is Phase.GAME_OVER:
+            return
+        self.lives -= 1
+        events.append(LifeLost(lives_remaining=self.lives))
+        self.capsules.clear()
+        self.lasers.clear()
+        self.timers.clear()
+        if self.lives <= 0:
+            self.lives = 0
+            self.phase = Phase.GAME_OVER
+            events.append(GameOver(score=self.score))
+            return
+        self._serve()
+
+    def _check_level_complete(self, events: list[Event]) -> None:
+        if self.phase is not Phase.PLAYING:
+            return
+        if any(not b.is_indestructible for b in self.bricks):
+            return
+        self._complete_level(events)
+
+    def _complete_level(self, events: list[Event]) -> None:
+        bonus = C.LEVEL_CLEAR_BONUS + C.LIFE_REMAINING_BONUS * self.lives
+        self.phase = Phase.LEVEL_COMPLETE
+        events.append(LevelComplete(level_index=self.level_index, bonus=bonus))
+        self._award(bonus, events)
+
+    def advance_level(self) -> None:
+        """Called by the shell once the level-complete screen is dismissed."""
+        next_index = self.level_index + 1
+        if next_index >= len(self.levels):
+            next_index = 0
+            self.cycle += 1
+        self._load_level(next_index)
 
     def _make_brick_handler(self, brick: Brick):
         def handler(ball: Ball, hit: Hit, events: list[Event]) -> None:
@@ -438,9 +478,12 @@ class GameState:
         self.bricks.remove(brick)
 
     def _award(self, points: int, events: list[Event]) -> None:
-        """Extra-life bookkeeping lives here so no caller can forget it.
-        Task 12 extends this with the ExtraLife emission."""
+        """Extra-life bookkeeping lives here so no caller can forget it."""
         self.score += points
+        while self.score >= self._next_extra_life:
+            self.lives += 1
+            self._next_extra_life += C.EXTRA_LIFE_INTERVAL
+            events.append(ExtraLife(lives=self.lives))
 
     # --- power-ups ----------------------------------------------------
 
@@ -489,12 +532,29 @@ class GameState:
         self._apply_instant(kind, events)
 
     def _apply_instant(self, kind: PowerUpKind, events: list[Event]) -> None:
-        """Task 12 extends this with EXTRA_LIFE, WARP and SKULL; Task 11 with
-        MULTI_BALL."""
-        if kind is PowerUpKind.POINTS_1000:
-            self._award(1000, events)
-        if kind is PowerUpKind.MULTI_BALL:
-            self._split_balls()
+        match kind:
+            case PowerUpKind.POINTS_1000:
+                self._award(1000, events)
+            case PowerUpKind.MULTI_BALL:
+                self._split_balls()
+            case PowerUpKind.EXTRA_LIFE:
+                self.lives += 1
+                events.append(ExtraLife(lives=self.lives))
+            case PowerUpKind.WARP:
+                self._complete_level(events)
+            case PowerUpKind.SKULL:
+                self._kill_lowest_ball(events)
+
+    def _kill_lowest_ball(self, events: list[Event]) -> None:
+        """Spec section 5: removes ONE ball, the lowest, never the whole
+        multi-ball spread."""
+        if not self.balls:
+            return
+        victim = max(self.balls, key=lambda b: b.pos.y)
+        self.balls.remove(victim)
+        events.append(BallLost(pos=victim.pos))
+        if not self.balls:
+            self._lose_life(events)
 
     def _tick_timers(self, dt: float, events: list[Event]) -> None:
         if not self.timers:
