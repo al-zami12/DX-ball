@@ -1,0 +1,188 @@
+import pytest
+
+from conftest import make_state
+
+from dxball.core import constants as C
+from dxball.core.entities import Capsule, PowerUpKind
+from dxball.core.events import BrickDestroyed, LaserFired
+from dxball.core.game import InputState
+from dxball.core.vector import Vec2
+
+HOLD = InputState()
+FIRE = InputState(fire=True)
+
+COLUMN = "# name: T\n# speed: 1.0\n......R......\n......O......\n......Y......\n"
+
+
+def run(state, steps, inputs=HOLD):
+    events = []
+    for _ in range(steps):
+        events.extend(state.step(C.PHYSICS_DT, inputs))
+    return events
+
+
+def grant(state, kind):
+    state.capsules.append(
+        Capsule(pos=Vec2(state.paddle.center_x, C.PADDLE_Y - 40.0), kind=kind))
+    run(state, 40)
+
+
+def test_multi_ball_turns_one_ball_into_three(state):
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.MULTI_BALL)
+    assert len(state.balls) == 3
+
+
+def test_multi_ball_gives_the_new_balls_distinct_directions(state):
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.MULTI_BALL)
+    headings = {round(b.vel.x, 4) for b in state.balls}
+    assert len(headings) == 3
+
+
+def test_multi_ball_keeps_every_ball_at_the_current_speed(state):
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.MULTI_BALL)
+    for ball in state.balls:
+        assert ball.vel.length() == pytest.approx(state.ball_speed)
+
+
+def test_multi_ball_does_not_split_a_stuck_ball(state):
+    grant(state, PowerUpKind.MULTI_BALL)
+    assert len(state.balls) == 1
+
+
+def test_catch_makes_the_ball_stick_to_the_paddle(state):
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.CATCH)
+    ball = state.balls[0]
+    ball.pos = Vec2(state.paddle.center_x + 20.0, C.PADDLE_Y - 40.0)
+    ball.vel = Vec2(0.0, state.ball_speed)
+    run(state, 30)
+    assert state.balls[0].stuck is True
+
+
+def test_a_caught_ball_keeps_its_offset_and_relaunches_on_fire(state):
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.CATCH)
+    ball = state.balls[0]
+    ball.pos = Vec2(state.paddle.center_x + 20.0, C.PADDLE_Y - 40.0)
+    ball.vel = Vec2(0.0, state.ball_speed)
+    run(state, 30)
+    assert state.balls[0].stuck_offset == pytest.approx(20.0, abs=3.0)
+    run(state, 1, FIRE)
+    assert state.balls[0].stuck is False
+    assert state.balls[0].vel.y < 0.0
+
+
+def test_laser_fires_on_the_fire_key(state):
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.LASER)
+    events = run(state, 1, FIRE)
+    assert any(isinstance(e, LaserFired) for e in events)
+    assert len(state.lasers) >= 1
+
+
+def test_lasers_are_capped_in_flight(state):
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.LASER)
+    for _ in range(20):
+        run(state, 1, FIRE)
+        run(state, 1, HOLD)
+    assert len(state.lasers) <= C.LASER_MAX_IN_FLIGHT
+
+
+def test_lasers_travel_upward_and_destroy_bricks(rng):
+    state = make_state(COLUMN, rng=rng)
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.LASER)
+    lowest = max(state.bricks, key=lambda b: b.row)
+    state.paddle.center_x = (lowest.aabb()[0] + lowest.aabb()[2]) / 2
+    events = run(state, 1, FIRE)
+    events += run(state, 200)
+    assert any(isinstance(e, BrickDestroyed) for e in events)
+
+
+def test_lasers_leave_play_at_the_ceiling(state):
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.LASER)
+    run(state, 1, FIRE)
+    run(state, 400)
+    assert state.lasers == []
+
+
+def test_no_laser_without_the_powerup(state):
+    state.step(C.PHYSICS_DT, FIRE)
+    events = run(state, 1, FIRE)
+    assert not any(isinstance(e, LaserFired) for e in events)
+
+
+def test_power_ball_smashes_through_without_deflecting(rng):
+    state = make_state(COLUMN, rng=rng)
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.POWER_BALL)
+    lowest = max(state.bricks, key=lambda b: b.row)
+    left, top, right, bottom = lowest.aabb()
+    ball = state.balls[0]
+    ball.pos = Vec2((left + right) / 2, bottom + ball.radius + 2.0)
+    ball.vel = Vec2(0.0, -state.ball_speed)
+    run(state, 60)
+    assert state.balls[0].vel.y < 0.0  # never turned around
+    assert len(state.bricks) < 3
+
+
+def test_power_ball_still_bounces_off_walls(state):
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.POWER_BALL)
+    ball = state.balls[0]
+    ball.pos = Vec2(C.PLAYFIELD_L + ball.radius + 1.0, 400.0)
+    ball.vel = Vec2(-state.ball_speed, 0.0)
+    run(state, 10)
+    assert state.balls[0].vel.x > 0.0
+
+
+def test_power_ball_does_not_pass_through_gold(rng):
+    state = make_state("# name: T\n# speed: 1.0\n......#......\n", rng=rng)
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.POWER_BALL)
+    gold = state.bricks[0]
+    left, _, right, bottom = gold.aabb()
+    ball = state.balls[0]
+    ball.pos = Vec2((left + right) / 2, bottom + ball.radius + 2.0)
+    ball.vel = Vec2(0.0, -state.ball_speed)
+    run(state, 30)
+    assert state.balls[0].vel.y > 0.0
+    assert len(state.bricks) == 1
+
+
+def test_power_ball_through_hardened_silver_does_not_freeze(rng):
+    """A pierced brick that SURVIVES leaves the ball at the contact point with
+    its velocity still pointing into the brick, so the next sub-step re-hits it
+    at t=0. Each re-hit spends one of MAX_IMPACTS_PER_STEP while advancing the
+    ball almost nothing; if the budget runs out, _advance_ball returns without
+    advancing at all and the ball is frozen. Silver at level 8+ takes three
+    hits, the deepest case in the game."""
+    state = make_state("# name: T\n# speed: 1.0\n.....SSS.....\n",
+                       rng=rng)
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.POWER_BALL)
+
+    target = state.bricks[len(state.bricks) // 2]
+    left, _, right, bottom = target.aabb()
+    ball = state.balls[0]
+    ball.pos = Vec2((left + right) / 2, bottom + ball.radius + 2.0)
+    ball.vel = Vec2(0.0, -state.ball_speed)
+
+    positions = []
+    for _ in range(120):
+        state.step(C.PHYSICS_DT, HOLD)
+        if not state.balls:
+            break
+        positions.append(state.balls[0].pos.y)
+
+    assert positions, "ball left play immediately"
+    travelled = abs(positions[-1] - positions[0])
+    assert travelled > C.BALL_RADIUS, (
+        f"ball advanced only {travelled:.2f}px over 120 steps -- it is stuck "
+        f"re-hitting a surviving pierced brick"
+    )

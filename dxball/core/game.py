@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 from collections import deque
 from dataclasses import dataclass
@@ -22,8 +23,8 @@ from dxball.core.entities import (
     BrickKind, Capsule, Laser, Paddle, PowerUpKind,
 )
 from dxball.core.events import (
-    BallLost, BrickDestroyed, BrickHit, Event, PaddleBounce, PowerUpCollected,
-    PowerUpExpired, PowerUpSpawned, WallBounce,
+    BallLost, BrickDestroyed, BrickHit, Event, LaserFired, PaddleBounce,
+    PowerUpCollected, PowerUpExpired, PowerUpSpawned, WallBounce,
 )
 from dxball.core.level import Level
 from dxball.core.vector import Vec2
@@ -150,6 +151,7 @@ class GameState:
             self._advance_ball(ball, dt, events)
         self._resolve_paddle_overlap(events)
         self._move_capsules(dt, events)
+        self._move_lasers(dt, events)
         self._cull_lost_balls(events)
         return events
 
@@ -177,10 +179,14 @@ class GameState:
         for ball in self.balls:
             if ball.stuck:
                 ball.stuck = False
+                ball.stuck_offset = 0.0
                 ball.vel = launch_velocity(self.ball_speed, self._paddle_dir)
                 launched = True
         if launched:
             self.phase = Phase.PLAYING
+            return
+        if PowerUpKind.LASER in self.timers:
+            self._fire_laser(events)
 
     def _advance_ball(self, ball: Ball, dt: float, events: list[Event]) -> None:
         if ball.stuck:
@@ -236,13 +242,22 @@ class GameState:
 
     def _on_paddle(self, ball: Ball, hit: Hit, events: list[Event]) -> None:
         if hit.normal.y >= 0.0:
-            # Side or bottom face: plain mirror reflection.
             ball.vel = reflect(ball.vel, hit.normal)
-        else:
-            ball.vel = paddle_bounce_velocity(
-                hit.point.x, self.paddle.center_x,
-                self.paddle.width, self.ball_speed,
+            events.append(PaddleBounce(pos=hit.point))
+            return
+        if PowerUpKind.CATCH in self.timers:
+            ball.stuck = True
+            ball.stuck_offset = max(
+                -self.paddle.width / 2,
+                min(self.paddle.width / 2, hit.point.x - self.paddle.center_x),
             )
+            ball.vel = Vec2(0.0, 0.0)
+            events.append(PaddleBounce(pos=hit.point))
+            return
+        ball.vel = paddle_bounce_velocity(
+            hit.point.x, self.paddle.center_x,
+            self.paddle.width, self.ball_speed,
+        )
         events.append(PaddleBounce(pos=hit.point))
 
     def _resolve_paddle_overlap(self, events: list[Event]) -> None:
@@ -293,10 +308,19 @@ class GameState:
 
             if axis == "top":
                 ball.pos = Vec2(ball.pos.x, top - ball.radius)
-                ball.vel = paddle_bounce_velocity(
-                    ball.pos.x, self.paddle.center_x,
-                    self.paddle.width, self.ball_speed,
-                )
+                if PowerUpKind.CATCH in self.timers:
+                    ball.stuck = True
+                    ball.stuck_offset = max(
+                        -self.paddle.width / 2,
+                        min(self.paddle.width / 2,
+                            ball.pos.x - self.paddle.center_x),
+                    )
+                    ball.vel = Vec2(0.0, 0.0)
+                else:
+                    ball.vel = paddle_bounce_velocity(
+                        ball.pos.x, self.paddle.center_x,
+                        self.paddle.width, self.ball_speed,
+                    )
                 events.append(PaddleBounce(pos=ball.pos))
             elif axis == "bottom":
                 # Below the paddle and on its way out. Push clear and let it
@@ -324,11 +348,12 @@ class GameState:
                 surviving.append(ball)
         self.balls = surviving
 
-    def _make_brick_handler(self, brick: Brick) -> Callable[[Ball, Hit, list[Event]], None]:
+    def _make_brick_handler(self, brick: Brick):
         def handler(ball: Ball, hit: Hit, events: list[Event]) -> None:
-            if brick.destroyed:
-                return
-            ball.vel = reflect(ball.vel, hit.normal)
+            piercing = (PowerUpKind.POWER_BALL in self.timers
+                        and not brick.is_indestructible)
+            if not piercing:
+                ball.vel = reflect(ball.vel, hit.normal)
             self._damage_brick(brick, events)
         return handler
 
@@ -467,6 +492,8 @@ class GameState:
         MULTI_BALL."""
         if kind is PowerUpKind.POINTS_1000:
             self._award(1000, events)
+        if kind is PowerUpKind.MULTI_BALL:
+            self._split_balls()
 
     def _tick_timers(self, dt: float, events: list[Event]) -> None:
         if not self.timers:
@@ -493,6 +520,50 @@ class GameState:
         for ball in self.balls:
             if not ball.stuck and ball.vel.length() > C.EPSILON:
                 ball.vel = ball.vel.with_speed(speed)
+
+    def _split_balls(self) -> None:
+        """Each free ball becomes three, fanned out by SPLIT_ANGLE_DEG."""
+        spawned: list[Ball] = []
+        for ball in self.balls:
+            if ball.stuck:
+                continue
+            for angle_deg in (-C.SPLIT_ANGLE_DEG, C.SPLIT_ANGLE_DEG):
+                theta = math.radians(angle_deg)
+                cos_t, sin_t = math.cos(theta), math.sin(theta)
+                rotated = Vec2(
+                    ball.vel.x * cos_t - ball.vel.y * sin_t,
+                    ball.vel.x * sin_t + ball.vel.y * cos_t,
+                )
+                spawned.append(
+                    Ball(pos=ball.pos,
+                         vel=apply_shallow_angle_guard(
+                             rotated.with_speed(self.ball_speed)))
+                )
+        self.balls.extend(spawned)
+
+    def _fire_laser(self, events: list[Event]) -> None:
+        if len(self.lasers) >= C.LASER_MAX_IN_FLIGHT:
+            return
+        pos = Vec2(self.paddle.center_x, self.paddle.y - C.PADDLE_H)
+        self.lasers.append(Laser(pos=pos))
+        events.append(LaserFired(pos=pos))
+
+    def _move_lasers(self, dt: float, events: list[Event]) -> None:
+        surviving: list[Laser] = []
+        for laser in self.lasers:
+            laser.pos = laser.pos - Vec2(0.0, C.LASER_SPEED * dt)
+            if laser.pos.y + C.LASER_H / 2 < C.PLAYFIELD_T:
+                continue
+            struck = next(
+                (b for b in self.bricks
+                 if _boxes_overlap(laser.aabb(), b.aabb())),
+                None,
+            )
+            if struck is not None:
+                self._damage_brick(struck, events)
+                continue
+            surviving.append(laser)
+        self.lasers = surviving
 
 
 def _boxes_overlap(a: tuple[float, float, float, float],

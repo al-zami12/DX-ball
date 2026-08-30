@@ -52,6 +52,7 @@ LEVEL_SPEED_MAX = 1.5
 MAX_BOUNCE_ANGLE_DEG = 60.0
 LAUNCH_ANGLE_DEG = 60.0
 MIN_VERTICAL_FRACTION = 0.15
+SPLIT_ANGLE_DEG = 22.0
 
 # --- Capsules -------------------------------------------------------------
 CAPSULE_W = 34
