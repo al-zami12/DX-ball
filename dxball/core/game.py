@@ -369,13 +369,13 @@ class GameState:
         self._serve()
 
     def _check_level_complete(self, events: list[Event]) -> None:
-        if self.phase is not Phase.PLAYING:
-            return
         if any(not b.is_indestructible for b in self.bricks):
             return
         self._complete_level(events)
 
     def _complete_level(self, events: list[Event]) -> None:
+        if self.phase is not Phase.PLAYING:
+            return
         bonus = C.LEVEL_CLEAR_BONUS + C.LIFE_REMAINING_BONUS * self.lives
         self.phase = Phase.LEVEL_COMPLETE
         events.append(LevelComplete(level_index=self.level_index, bonus=bonus))

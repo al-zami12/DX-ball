@@ -326,3 +326,60 @@ def test_every_instant_powerup_actually_does_something(rng):
             inert.append(kind.name)
 
     assert not inert, f"these instant power-ups do nothing when collected: {inert}"
+
+
+def test_skull_emptying_the_balls_from_inside_the_capsule_loop_still_clears_capsules(rng):
+    """_kill_lowest_ball used to call _lose_life itself, and _lose_life's
+    self.capsules.clear() would then run from INSIDE _move_capsules' own
+    iteration -- emptying the very list being walked. The subsequent
+    self.capsules = surviving silently restored any capsule that had already
+    been appended to `surviving` before the SKULL was reached, so a bystander
+    still falling when SKULL is caught would survive a life loss that should
+    have cleared it.
+
+    The ordering matters: the bystander must be processed BEFORE the SKULL,
+    or the corruption this pins does not manifest. Reverting the fix (calling
+    _lose_life from _kill_lowest_ball again) leaves the rest of the suite
+    green -- this is the only test that catches it."""
+    state = make_state(rng=rng)
+    state.lives = 2
+    state.step(C.PHYSICS_DT, FIRE)
+    state.capsules.append(Capsule(pos=Vec2(400.0, 200.0), kind=PowerUpKind.EXPAND))
+    state.capsules.append(
+        Capsule(pos=Vec2(state.paddle.center_x, C.PADDLE_Y - 5.0), kind=PowerUpKind.SKULL)
+    )
+    ball = state.balls[0]
+    ball.stuck = False
+    ball.pos = Vec2(400.0, C.PLAYFIELD_B + 50.0)
+    ball.vel = Vec2(0.0, state.ball_speed)
+
+    state.step(C.PHYSICS_DT, HOLD)
+
+    assert state.capsules == [], (
+        "a bystander capsule survived a life loss that should have cleared it"
+    )
+
+
+def test_two_warps_caught_in_the_same_step_only_complete_the_level_once(rng):
+    """WARP called _complete_level with no phase guard, unlike the normal
+    clear path -- so two WARP capsules caught in the same step (the capsule
+    cap allows up to 3 in flight) ran it twice, emitting two LevelComplete
+    events and paying the bonus twice for one level."""
+    state = make_state(ONE, TWO, rng=rng)
+    state.step(C.PHYSICS_DT, FIRE)
+    y = C.PADDLE_Y - 5.0
+    state.capsules.append(
+        Capsule(pos=Vec2(state.paddle.center_x - 15, y), kind=PowerUpKind.WARP)
+    )
+    state.capsules.append(
+        Capsule(pos=Vec2(state.paddle.center_x + 15, y), kind=PowerUpKind.WARP)
+    )
+
+    events = state.step(C.PHYSICS_DT, HOLD)
+
+    completions = [e for e in events if isinstance(e, LevelComplete)]
+    assert len(completions) == 1, (
+        f"expected one LevelComplete, got {len(completions)}: "
+        f"{[e.bonus for e in completions]}"
+    )
+    assert state.score == completions[0].bonus
