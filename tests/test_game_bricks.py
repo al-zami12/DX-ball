@@ -45,9 +45,13 @@ def test_hitting_a_single_hit_brick_destroys_it_and_scores():
     brick = state.bricks[0]
     aim_at(state, brick)
     events = run(state)
-    assert any(isinstance(e, BrickDestroyed) for e in events)
+    # Sum the destroy events rather than state.score: once a level is cleared
+    # the flow layer adds a level-clear bonus, which is not what this test
+    # measures.
+    destroyed = [e for e in events if isinstance(e, BrickDestroyed)]
+    assert destroyed
     assert state.bricks == []
-    assert state.score == BRICK_POINTS[BrickKind.RED]
+    assert sum(e.points for e in destroyed) == BRICK_POINTS[BrickKind.RED]
 
 
 def test_ball_reflects_off_a_brick():
@@ -95,9 +99,13 @@ def test_explosion_awards_points_for_every_brick_it_removes():
     state = make_state(BLAST_ROW)
     aim_at(state, next(b for b in state.bricks
                        if b.kind is BrickKind.EXPLOSIVE))
-    run(state)
+    events = run(state)
+    # Sum the destroy events rather than state.score: once a level is cleared
+    # the flow layer adds a level-clear bonus, which is not what this test
+    # measures.
+    destroyed = [e for e in events if isinstance(e, BrickDestroyed)]
     expected = BRICK_POINTS[BrickKind.EXPLOSIVE] + 2 * BRICK_POINTS[BrickKind.RED]
-    assert state.score == expected
+    assert sum(e.points for e in destroyed) == expected
 
 
 def test_explosion_emits_one_event_per_brick():
@@ -144,9 +152,33 @@ def test_chain_terminates_and_does_not_double_count():
     state = make_state(dense)
     total_bombs = len(state.bricks)
     aim_at(state, state.bricks[len(state.bricks) // 2], from_below=False)
-    run(state, 60)
+    events = run(state, 60)
     assert state.bricks == []
-    assert state.score == total_bombs * BRICK_POINTS[BrickKind.EXPLOSIVE]
+    # Sum the destroy events rather than state.score: once a level is cleared
+    # the flow layer adds a level-clear bonus, which is not what this test
+    # measures.
+    destroyed = [e for e in events if isinstance(e, BrickDestroyed)]
+    assert sum(e.points for e in destroyed) == total_bombs * BRICK_POINTS[BrickKind.EXPLOSIVE]
+
+
+def test_destroying_a_brick_adds_its_points_to_the_running_score():
+    """The event payload and state.score are separate data. The other tests in
+    this file read the event stream so the level-clear bonus cannot pollute
+    them, which leaves nothing checking that _award actually credits a
+    destroyed brick. This does that.
+
+    The fixture keeps a spare brick at column 0 that the ball never reaches, so
+    the level is never completed and no bonus lands in the score."""
+    state = make_state('# name: T\n# speed: 1.0\nR.....R......\n')
+    target = max(state.bricks, key=lambda b: b.col)
+    spare = min(state.bricks, key=lambda b: b.col)
+
+    aim_at(state, target)
+    run(state)
+
+    assert target.destroyed, "the aimed-at brick was not destroyed"
+    assert spare in state.bricks, "the spare brick must survive, or the level completes"
+    assert state.score == BRICK_POINTS[BrickKind.RED]
 
 
 def test_the_nearer_of_two_bricks_is_the_one_hit():
