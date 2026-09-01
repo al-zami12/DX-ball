@@ -153,8 +153,8 @@ class GameState:
         self._resolve_paddle_overlap(events)
         self._move_capsules(dt, events)
         self._move_lasers(dt, events)
-        self._cull_lost_balls(events)
         self._check_level_complete(events)
+        self._cull_lost_balls(events)
         return events
 
     def _move_paddle(self, dt: float, inputs: InputState) -> None:
@@ -354,7 +354,7 @@ class GameState:
             self._lose_life(events)
 
     def _lose_life(self, events: list[Event]) -> None:
-        if self.phase is Phase.GAME_OVER:
+        if self.phase in (Phase.LEVEL_COMPLETE, Phase.GAME_OVER):
             return
         self.lives -= 1
         events.append(LifeLost(lives_remaining=self.lives))
@@ -547,14 +547,18 @@ class GameState:
 
     def _kill_lowest_ball(self, events: list[Event]) -> None:
         """Spec section 5: removes ONE ball, the lowest, never the whole
-        multi-ball spread."""
+        multi-ball spread.
+
+        Deliberately does not call _lose_life itself even when this empties
+        self.balls: _cull_lost_balls runs later in the same step() and would
+        catch the same empty-list condition from outside _move_capsules'
+        iteration, where clearing self.capsules mid-loop cannot corrupt the
+        `surviving` list being built (Task 12 review, Finding 3)."""
         if not self.balls:
             return
         victim = max(self.balls, key=lambda b: b.pos.y)
         self.balls.remove(victim)
         events.append(BallLost(pos=victim.pos))
-        if not self.balls:
-            self._lose_life(events)
 
     def _tick_timers(self, dt: float, events: list[Event]) -> None:
         if not self.timers:

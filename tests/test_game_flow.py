@@ -3,8 +3,10 @@ import pytest
 from conftest import make_state
 
 from dxball.core import constants as C
-from dxball.core.entities import Capsule, PowerUpKind
-from dxball.core.events import ExtraLife, GameOver, LevelComplete, LifeLost
+from dxball.core.entities import Capsule, Laser, PowerUpKind
+from dxball.core.events import (
+    BrickDestroyed, ExtraLife, GameOver, LevelComplete, LifeLost,
+)
 from dxball.core.game import InputState, Phase
 from dxball.core.vector import Vec2
 
@@ -206,6 +208,104 @@ def test_extra_life_is_granted_once_per_threshold_not_once_per_award(rng):
     assert state.lives == C.STARTING_LIVES + 3
     state._award(1, events)
     assert state.lives == C.STARTING_LIVES + 3
+
+
+def test_level_bonus_actually_lands_in_the_score(rng):
+    """LevelComplete.bonus and state.score are independent data -- the event
+    payload could be right while _award was never called. This is the same
+    class of gap the brick-scoring tests had in Task 9/12's fix rounds.
+
+    ONE's only brick is destroyed in the same run and pays its own points
+    (via _destroy -> _award) before the level-complete bonus lands, so the
+    assertion accounts for both instead of assuming score == bonus."""
+    state = make_state(ONE, TWO, rng=rng)
+    state.step(C.PHYSICS_DT, FIRE)
+    brick = state.bricks[0]
+    left, _, right, bottom = brick.aabb()
+    state.balls[0].pos = Vec2((left + right) / 2, bottom + 10.0)
+    state.balls[0].vel = Vec2(0.0, -state.ball_speed)
+    score_before = state.score
+    events = run(state, 60)
+    complete = next(e for e in events if isinstance(e, LevelComplete))
+    brick_points = sum(e.points for e in events if isinstance(e, BrickDestroyed))
+    assert state.score == score_before + brick_points + complete.bonus
+
+
+def test_skull_removes_the_lowest_ball_specifically(rng):
+    """test_skull_removes_exactly_one_ball only counts survivors, so
+    max(...) -> min(...) or -> balls[0] would still pass it. Pin which ball
+    survives, not just how many."""
+    state = make_state(ONE, rng=rng)
+    state.step(C.PHYSICS_DT, FIRE)
+    grant(state, PowerUpKind.MULTI_BALL)
+    assert len(state.balls) == 3
+    lowest = max(state.balls, key=lambda b: b.pos.y)
+    grant(state, PowerUpKind.SKULL)
+    assert lowest not in state.balls
+    assert len(state.balls) == 2
+
+
+def test_dying_on_the_last_life_does_not_lose_a_second_life(rng):
+    """_lose_life's phase guard exists specifically to stop a second
+    LifeLost/GameOver pair firing when _cull_lost_balls re-enters after
+    lives already hit zero. Deleting the guard leaves the whole suite green,
+    so pin it directly: exactly one LifeLost, exactly one GameOver, and
+    lives never goes negative."""
+    state = make_state(ONE, rng=rng)
+    state.lives = 1
+    events = kill_ball(state)
+    life_lost = [e for e in events if isinstance(e, LifeLost)]
+    game_over = [e for e in events if isinstance(e, GameOver)]
+    assert len(life_lost) == 1
+    assert len(game_over) == 1
+    assert life_lost[0].lives_remaining == 0
+    assert state.lives == 0
+
+
+def test_clearing_the_last_brick_completes_the_level_even_if_the_ball_is_also_lost(rng):
+    """If the ball that clears the last brick also falls out of play the same
+    step, level completion must win -- the player cleared the level and must
+    not be charged a life or sent to GAME_OVER for it."""
+    state = make_state(ONE, TWO, rng=rng)
+    state.lives = 1
+    state.step(C.PHYSICS_DT, FIRE)
+    brick = state.bricks[0]
+    state.lasers.append(Laser(pos=brick.center()))
+    ball = state.balls[0]
+    ball.stuck = False
+    ball.pos = Vec2(400.0, C.PLAYFIELD_B + 50.0)
+    ball.vel = Vec2(0.0, state.ball_speed)
+    events = run(state, 1)
+    assert any(isinstance(e, LevelComplete) for e in events)
+    assert state.phase is Phase.LEVEL_COMPLETE
+    assert state.lives == 1
+
+
+def test_warp_completing_the_level_is_not_reverted_by_a_same_step_ball_loss(rng):
+    """WARP can complete a level the same step the only ball falls out of
+    play. The completion, and its bonus, must stick -- not be reverted by
+    _lose_life running afterward in the same step.
+
+    grant()'s capsule falls from just above the paddle and is caught within
+    a step or two, well before an undisturbed ball could fall out of play --
+    so a clean grant() alone does not exercise the race. Instead the capsule
+    is placed for an immediate catch and the ball is displaced out of bounds
+    first, matching the reproduction that exposed Finding 2: both the catch
+    and the ball loss land in the same step() call.
+    """
+    state = make_state(ONE, TWO, rng=rng)
+    state.step(C.PHYSICS_DT, FIRE)
+    state.capsules.append(
+        Capsule(pos=Vec2(state.paddle.center_x, C.PADDLE_Y - 5.0),
+                kind=PowerUpKind.WARP))
+    ball = state.balls[0]
+    ball.stuck = False
+    ball.pos = Vec2(400.0, C.PLAYFIELD_B + 50.0)
+    ball.vel = Vec2(0.0, state.ball_speed)
+    events = run(state, 1)
+    assert any(isinstance(e, LevelComplete) for e in events)
+    assert state.phase is Phase.LEVEL_COMPLETE
+    assert state.lives == C.STARTING_LIVES
 
 
 def test_every_instant_powerup_actually_does_something(rng):
