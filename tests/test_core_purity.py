@@ -34,8 +34,47 @@ def test_core_module_imports_no_display_or_array_library(path):
 
 
 def test_core_never_uses_module_level_random():
-    """Determinism: every draw must go through GameState's own Random."""
+    """Determinism: every draw must go through GameState's own Random. A
+    substring check on 'random.random(' or 'random.choice(' would miss
+    random.choices( (note the s -- the exact method the real code uses via
+    self.rng), any aliased import, or a from-import -- and it could not tell
+    module scope from function scope. This walks the AST instead.
+
+    random.Random(...) itself is exempt: that's the constructor GameState
+    uses to build its own owned, instance-level generator (self.rng = rng
+    if rng is not None else random.Random()) -- the very thing this
+    invariant requires everything else to route through, not a violation
+    of it. Only calls into the hidden module-level global generator (the
+    lowercase functions: random(), choice(, choices(, randint(, ...) count."""
     for path in core_modules():
-        source = path.read_text(encoding="utf-8")
-        assert "random.random()" not in source.replace("self.rng", "")
-        assert "random.choice(" not in source.replace("self.rng", "")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+
+        random_aliases: set[str] = set()
+        random_symbol_aliases: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "random":
+                        random_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == "random":
+                for alias in node.names:
+                    if alias.name != "Random":
+                        random_symbol_aliases.add(alias.asname or alias.name)
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            is_random_module_call = (
+                isinstance(func, ast.Attribute)
+                and func.attr != "Random"
+                and isinstance(func.value, ast.Name)
+                and func.value.id in random_aliases
+            )
+            is_random_symbol_call = (
+                isinstance(func, ast.Name) and func.id in random_symbol_aliases
+            )
+            assert not (is_random_module_call or is_random_symbol_call), (
+                f"{path.name} calls the random module directly "
+                f"({ast.dump(func)}) instead of routing through self.rng"
+            )

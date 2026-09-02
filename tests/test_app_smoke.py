@@ -9,7 +9,7 @@ import pygame
 
 from dxball import app
 from dxball.core import constants as C
-from dxball.core.game import Phase
+from dxball.core.game import InputState, Phase
 
 
 @pytest.fixture
@@ -82,6 +82,29 @@ def test_space_on_level_complete_advances(game):
     game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
     assert game.state.level_index == 1
     assert game.mode == app.Mode.PLAYING
+
+
+def test_holding_the_transition_key_does_not_auto_launch_the_ball(game):
+    """GameState.step's dt<=0 guard exists specifically to keep fire-key edge
+    detection current on frames the core doesn't simulate -- but Game.update
+    used to skip calling step() at all on non-PLAYING frames, so that guard
+    never ran and a fire key held across a screen transition read as a fresh
+    press on the very first live frame, launching the ball before the player
+    had any chance to position the paddle.
+
+    A single KEYDOWN->update() pair can't isolate this: the KEYDOWN that
+    leaves TITLE and the fire read on the very next update() are the same
+    physical press, so that press is legitimately fresh and launching is
+    correct. The bug only shows up when fire is already being held during a
+    prior TITLE-mode frame (no fresh KEYDOWN that frame, just the key held
+    down), so an update() call while still on TITLE comes first here.
+    """
+    game._read_input = lambda: InputState(fire=True)
+    game.update(1.0 / 60.0)  # still on TITLE, fire held from before
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    game.update(1.0 / 60.0)  # first PLAYING frame, fire still held
+    ball = game.state.balls[0]
+    assert ball.stuck, "ball launched despite fire being held from before the transition"
 
 
 def test_space_after_game_over_restarts(game):

@@ -92,6 +92,12 @@ class Game:
     def update(self, real_dt: float) -> None:
         self.steps_last_update = 0
         if self.mode is not Mode.PLAYING:
+            # Keep GameState's own fire-key edge detection current even on
+            # frames we don't simulate -- dt=0 is a pure bookkeeping update
+            # (GameState.step's own dt<=0 guard makes this a no-op beyond
+            # that), so holding fire/space across a screen transition does
+            # not read as a fresh press on the first live frame.
+            self.state.step(0.0, self._read_input())
             self.renderer.update_particles(min(real_dt, C.MAX_FRAME_TIME))
             return
 
