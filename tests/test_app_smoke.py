@@ -1,0 +1,94 @@
+import os
+
+import pytest
+
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+
+import pygame
+
+from dxball import app
+from dxball.core import constants as C
+from dxball.core.game import Phase
+
+
+@pytest.fixture
+def game():
+    pygame.init()
+    g = app.Game(headless=True)
+    yield g
+    pygame.quit()
+
+
+def test_game_boots_with_the_shipped_levels(game):
+    assert len(game.state.levels) == 12
+    assert game.screen.get_size() == (C.WINDOW_W, C.WINDOW_H)
+
+
+def test_one_update_and_one_render_do_not_raise(game):
+    game.update(1.0 / 60.0)
+    game.render()
+
+
+def test_space_leaves_the_title_screen(game):
+    assert game.mode == app.Mode.TITLE
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    assert game.mode == app.Mode.PLAYING
+
+
+def test_escape_toggles_pause(game):
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
+    assert game.mode == app.Mode.PAUSED
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
+    assert game.mode == app.Mode.PLAYING
+
+
+def test_a_paused_game_does_not_advance(game):
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
+    before = game.state.balls[0].pos
+    for _ in range(30):
+        game.update(1.0 / 60.0)
+    assert game.state.balls[0].pos == before
+
+
+def test_a_long_frame_does_not_spiral(game):
+    """A stalled frame must be capped, not replayed as hundreds of steps."""
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    game.update(10.0)
+    assert game.steps_last_update <= C.MAX_FRAME_TIME / C.PHYSICS_DT + 1
+
+
+def test_physics_runs_at_the_fixed_rate_regardless_of_frame_time(game):
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    total = 0
+    for _ in range(60):
+        game.update(1.0 / 60.0)
+        total += game.steps_last_update
+    assert total == pytest.approx(120, abs=2)
+
+
+def test_m_toggles_mute(game):
+    before = game.audio.muted
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_m))
+    assert game.audio.muted is not before
+
+
+def test_space_on_level_complete_advances(game):
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    game.state.phase = Phase.LEVEL_COMPLETE
+    game.mode = app.Mode.LEVEL_COMPLETE
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    assert game.state.level_index == 1
+    assert game.mode == app.Mode.PLAYING
+
+
+def test_space_after_game_over_restarts(game):
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    game.state.score = 5000
+    game.state.phase = Phase.GAME_OVER
+    game.mode = app.Mode.GAME_OVER
+    game.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    assert game.state.score == 0
+    assert game.state.lives == C.STARTING_LIVES
