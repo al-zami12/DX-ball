@@ -5,6 +5,9 @@ description = "A faithful DX-Ball clone with a display-free, unit-tested physics
 requires-python = ">=3.13"
 dependencies = ["pygame>=2.6.1", "numpy>=2.0"]
 
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
 [project.scripts]
 dxball = "dxball.app:main"
 

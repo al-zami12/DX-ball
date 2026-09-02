@@ -4,10 +4,23 @@ A faithful clone of DX-Ball (1996) in Python. Paddle, ball, bricks, twelve
 levels, twelve power-ups — and not a single asset file: every shape is drawn
 in code and every sound is synthesized at startup.
 
+## Install
+
+```bash
+pip install -e ".[dev]"
+```
+
 ## Play
 
 ```bash
 python -m dxball
+```
+
+Once installed, the `dxball` console script (defined in `pyproject.toml`'s
+`[project.scripts]`) works as an alternative:
+
+```bash
+dxball
 ```
 
 | Key | Action |
@@ -16,6 +29,9 @@ python -m dxball
 | Space | Launch the ball; fire when the laser is armed |
 | Esc | Pause |
 | M | Mute |
+
+There is no dedicated quit key: Esc pauses, and the window's close button
+exits.
 
 ## Design
 
@@ -26,8 +42,9 @@ consumes those events to make sound. A test enforces the split.
 
 Consequences worth knowing:
 
-- The physics suite runs headless in about a second, with no window and no
-  audio device.
+- The collision and motion suites run in about a second; the full suite,
+  including the 100k-step invariant soak, takes roughly 25s. All of it runs
+  headless, with no window and no audio device.
 - Physics runs on a fixed 1/120 s timestep, so the game plays identically on a
   60 Hz laptop and a 144 Hz desktop.
 - Ball-versus-brick collision is swept rather than overlap-tested, so hits

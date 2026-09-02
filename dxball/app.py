@@ -115,15 +115,25 @@ class Game:
                 self.renderer.add_particles(events)
             if self.state.phase is Phase.LEVEL_COMPLETE:
                 self.mode = Mode.LEVEL_COMPLETE
+                # Leftover sub-step time has no meaning once the phase has
+                # moved on -- left undrained it inflates render()'s alpha
+                # far past the documented 0-1 range (measured 29.0 in a
+                # real repro).
+                self.accumulator = 0.0
                 break
             if self.state.phase is Phase.GAME_OVER:
                 self.mode = Mode.GAME_OVER
+                self.accumulator = 0.0
                 break
 
         self.renderer.update_particles(min(real_dt, C.MAX_FRAME_TIME))
 
     def render(self) -> None:
-        alpha = self.accumulator / C.PHYSICS_DT
+        # Clamped defensively: alpha should already be in [0, 1] because
+        # update() drains the accumulator on any phase transition that
+        # breaks the sub-step loop early, but this guards against a future
+        # code path reintroducing the same problem.
+        alpha = max(0.0, min(1.0, self.accumulator / C.PHYSICS_DT))
         self.renderer.draw(self.state, alpha)
         draw_hud(self.screen, self.state, self.font)
         match self.mode:

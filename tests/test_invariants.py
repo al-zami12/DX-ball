@@ -35,6 +35,7 @@ def played():
     state = make_state(BUSY, BUSY, rng=rng)
     violations: list[str] = []
     max_score = 0
+    best_score = 0
     inputs = InputState(fire=True)
     level_complete_count = 0
     game_over_count = 0
@@ -65,6 +66,7 @@ def played():
 
         if state.phase is Phase.LEVEL_COMPLETE:
             state.advance_level()
+        best_score = max(best_score, state.score)
         if state.phase is Phase.GAME_OVER:
             state = make_state(BUSY, BUSY, rng=rng)
             max_score = 0
@@ -96,18 +98,23 @@ def played():
         if left < C.PLAYFIELD_L - 1e-6 or right > C.PLAYFIELD_R + 1e-6:
             violations.append(f"step {i}: paddle left the playfield")
 
-    return state, violations, level_complete_count, game_over_count
+    return state, violations, level_complete_count, game_over_count, best_score
 
 
 def test_no_invariant_was_violated(played):
-    _, violations, _, _ = played
+    _, violations, _, _, _ = played
     assert violations[:5] == [], f"{len(violations)} violations"
 
 
 def test_the_run_actually_played(played):
-    """Guards against a vacuous pass — a crashed sim violates nothing."""
-    state, _, _, _ = played
-    assert state.score > 0
+    """Guards against a vacuous pass — a crashed sim violates nothing.
+
+    Uses best_score (the maximum score seen across ALL restarts, never
+    reset) rather than the final state.score, per ruling R2: a restart
+    landing near step 100,000 would otherwise leave state.score == 0 and
+    fail this assertion on a perfectly healthy core."""
+    _, _, _, _, best_score = played
+    assert best_score > 0
 
 
 def test_the_run_reaches_level_complete_and_game_over(played):
@@ -116,7 +123,7 @@ def test_the_run_reaches_level_complete_and_game_over(played):
     code path Task 12's two Critical bugs lived in. This guards against a
     silently shallow run the same way test_the_run_actually_played guards
     against a vacuous one."""
-    _, _, level_complete_count, game_over_count = played
+    _, _, level_complete_count, game_over_count, _ = played
     assert level_complete_count > 0, "100k steps never once completed a level"
     assert game_over_count > 0, "100k steps never once ended a game"
 
@@ -137,6 +144,6 @@ def test_the_simulation_is_deterministic_under_a_fixed_seed():
 
 
 def test_a_long_run_leaves_no_orphaned_capsules_or_lasers(played):
-    state, _, _, _ = played
+    state, _, _, _, _ = played
     assert len(state.capsules) <= C.CAPSULE_MAX_IN_FLIGHT
     assert len(state.lasers) <= C.LASER_MAX_IN_FLIGHT

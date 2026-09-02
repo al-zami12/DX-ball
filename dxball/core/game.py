@@ -247,20 +247,33 @@ class GameState:
             ball.vel = reflect(ball.vel, hit.normal)
             events.append(PaddleBounce(pos=hit.point))
             return
+        self._apply_paddle_contact(ball, hit.point.x, events)
+
+    def _apply_paddle_contact(self, ball: Ball, contact_x: float,
+                              events: list[Event]) -> None:
+        """The CATCH-or-bounce decision shared by a normal top-face hit
+        (_on_paddle) and the overlap-recovery top branch
+        (_resolve_paddle_overlap). Extracted because the two used to
+        duplicate this decision, which is exactly the kind of drift that
+        goes unnoticed when the two call sites come from different tasks.
+
+        `ball.pos` is assumed already set to the contact point by the
+        caller (both call sites do this before invoking the helper), so it
+        is used directly for the emitted event's position.
+        """
         if PowerUpKind.CATCH in self.timers:
             ball.stuck = True
             ball.stuck_offset = max(
                 -self.paddle.width / 2,
-                min(self.paddle.width / 2, hit.point.x - self.paddle.center_x),
+                min(self.paddle.width / 2, contact_x - self.paddle.center_x),
             )
             ball.vel = Vec2(0.0, 0.0)
-            events.append(PaddleBounce(pos=hit.point))
-            return
-        ball.vel = paddle_bounce_velocity(
-            hit.point.x, self.paddle.center_x,
-            self.paddle.width, self.ball_speed,
-        )
-        events.append(PaddleBounce(pos=hit.point))
+        else:
+            ball.vel = paddle_bounce_velocity(
+                contact_x, self.paddle.center_x,
+                self.paddle.width, self.ball_speed,
+            )
+        events.append(PaddleBounce(pos=ball.pos))
 
     def _resolve_paddle_overlap(self, events: list[Event]) -> None:
         """Recover from the paddle moving INTO a ball.
@@ -311,20 +324,7 @@ class GameState:
 
             if axis == "top":
                 ball.pos = Vec2(ball.pos.x, top - ball.radius)
-                if PowerUpKind.CATCH in self.timers:
-                    ball.stuck = True
-                    ball.stuck_offset = max(
-                        -self.paddle.width / 2,
-                        min(self.paddle.width / 2,
-                            ball.pos.x - self.paddle.center_x),
-                    )
-                    ball.vel = Vec2(0.0, 0.0)
-                else:
-                    ball.vel = paddle_bounce_velocity(
-                        ball.pos.x, self.paddle.center_x,
-                        self.paddle.width, self.ball_speed,
-                    )
-                events.append(PaddleBounce(pos=ball.pos))
+                self._apply_paddle_contact(ball, ball.pos.x, events)
             elif axis == "bottom":
                 # Below the paddle and on its way out. Push clear and let it
                 # go -- rescuing a ball from under the paddle is not a save.
@@ -604,7 +604,12 @@ class GameState:
                          vel=apply_shallow_angle_guard(
                              rotated.with_speed(self.ball_speed)))
                 )
-        self.balls.extend(spawned)
+        # MULTI_BALL is uncapped otherwise: 3 -> 9 -> 27 -> 81 balls across
+        # repeated pickups, well past what _earliest_hit's per-ball O(bricks)
+        # rescan can afford in a 1/120s step. Truncate the fan-out rather
+        # than changing how it is built.
+        room = C.MAX_BALLS - len(self.balls)
+        self.balls.extend(spawned[:max(room, 0)])
 
     def _fire_laser(self, events: list[Event]) -> None:
         if len(self.lasers) >= C.LASER_MAX_IN_FLIGHT:

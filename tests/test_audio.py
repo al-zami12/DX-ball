@@ -8,7 +8,9 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 from dxball.core.entities import BrickKind, PowerUpKind
 from dxball.core.events import (
-    BrickDestroyed, BrickHit, LifeLost, PaddleBounce, PowerUpCollected,
+    BallLost, BrickDestroyed, BrickHit, ExtraLife, GameOver, LaserFired,
+    LevelComplete, LifeLost, PaddleBounce, PowerUpCollected, PowerUpExpired,
+    PowerUpSpawned, WallBounce,
 )
 from dxball.core.vector import Vec2
 from dxball.shell.audio import Audio, noise_burst, sine_wave, square_wave
@@ -58,6 +60,33 @@ def test_handling_events_never_raises():
         PowerUpCollected(kind=PowerUpKind.EXPAND),
         LifeLost(lives_remaining=2),
     ])
+
+
+@pytest.mark.parametrize("event", [
+    BrickHit(pos=Vec2(0.0, 0.0), kind=BrickKind.RED),
+    BrickDestroyed(pos=Vec2(0.0, 0.0), kind=BrickKind.RED, points=100),
+    BrickDestroyed(pos=Vec2(0.0, 0.0), kind=BrickKind.EXPLOSIVE, points=200),
+    PaddleBounce(pos=Vec2(0.0, 0.0)),
+    WallBounce(pos=Vec2(0.0, 0.0)),
+    PowerUpSpawned(pos=Vec2(0.0, 0.0), kind=PowerUpKind.EXPAND),
+    PowerUpCollected(kind=PowerUpKind.EXPAND),
+    PowerUpExpired(kind=PowerUpKind.EXPAND),
+    LaserFired(pos=Vec2(0.0, 0.0)),
+    BallLost(pos=Vec2(0.0, 0.0)),
+    LifeLost(lives_remaining=2),
+    ExtraLife(lives=4),
+    LevelComplete(level_index=1, bonus=1000),
+    GameOver(score=500),
+], ids=lambda e: type(e).__name__ + (
+    f":{e.kind.name}" if hasattr(e, "kind") else ""))
+def test_handling_every_event_type_never_raises(event):
+    """Audio.handle's match statement is the one place a new or reordered
+    branch could silently fall through to `case _: pass` when it should
+    have played a sound -- including BrickDestroyed(kind=EXPLOSIVE), which
+    is matched by an earlier, more specific case than the generic per-color
+    one. This exercises all 13 event classes individually."""
+    audio = Audio()
+    audio.handle([event])
 
 
 def test_every_brick_colour_has_a_distinct_pitch():

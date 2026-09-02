@@ -54,6 +54,11 @@ LAUNCH_ANGLE_DEG = 60.0
 MIN_VERTICAL_FRACTION = 0.15
 SPLIT_ANGLE_DEG = 22.0
 
+# Bounds the O(balls x bricks) cost of _earliest_hit's per-ball rescan;
+# uncapped MULTI_BALL stacking (3 -> 9 -> 27 -> ...) is a measured
+# performance cliff well before it reaches this many balls.
+MAX_BALLS = 16
+
 # --- Capsules -------------------------------------------------------------
 CAPSULE_W = 34
 CAPSULE_H = 16

@@ -65,6 +65,16 @@ def test_multi_ball_does_not_split_a_stuck_ball(state):
     assert len(state.balls) == 1
 
 
+def test_multi_ball_is_capped(state):
+    """Uncapped, repeated MULTI_BALL pickups reach 3 -> 9 -> 27 -> 81 balls,
+    the last of which exceeds the physics frame budget outright. The cap
+    exists to bound _earliest_hit's O(balls x bricks) rescan cost."""
+    state.step(C.PHYSICS_DT, FIRE)
+    for _ in range(6):
+        grant(state, PowerUpKind.MULTI_BALL)
+    assert len(state.balls) <= C.MAX_BALLS
+
+
 def test_catch_makes_the_ball_stick_to_the_paddle(state):
     state.step(C.PHYSICS_DT, FIRE)
     grant(state, PowerUpKind.CATCH)

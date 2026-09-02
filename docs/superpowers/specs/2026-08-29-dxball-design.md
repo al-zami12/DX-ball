@@ -211,7 +211,7 @@ Weighted so beneficial capsules dominate; detrimental ones are visually distinct
 ## 6. Lives, scoring, flow
 
 - **Lives:** start at 3. A life is lost only when the *last* ball in play is lost — during Multi-Ball, losing one of several balls costs nothing. Losing a life resets the paddle to normal size, clears all timed power-ups, and re-serves the ball attached to the paddle.
-- **Serving.** A new ball starts stuck to the paddle centre and moves with it. `Space` launches it upward at 60° from horizontal, angled toward the side the paddle was last travelling (straight up if stationary). The same mechanic backs the Catch power-up. There is no serve timer — the ball waits indefinitely.
+- **Serving.** A new ball starts stuck to the paddle centre and moves with it. `Space` launches it upward at 60° off vertical (matching the paddle-bounce convention), angled toward the side the paddle was last travelling (straight up if stationary). The same mechanic backs the Catch power-up. There is no serve timer — the ball waits indefinitely.
 - **Extra life** at every 25,000 points.
 - **Level bonus:** 1,000 on completion, plus 500 per remaining life.
 - **Flow:** Title → Play → Level Complete → next level. `Esc` pauses. Losing the last life ends the game and shows the final score.

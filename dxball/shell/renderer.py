@@ -113,6 +113,10 @@ class Renderer:
     # --- drawing ----------------------------------------------------------
 
     def draw(self, state: GameState, alpha: float) -> None:
+        # alpha is the render-interpolation fraction (0.0-1.0) between the
+        # two most recent physics steps. Reserved for future interpolation
+        # of Ball/Paddle positions; not yet consumed anywhere below -- this
+        # is intentional, not a bug.
         self.surface.fill(BACKGROUND)
         self._draw_walls()
         for brick in state.bricks:

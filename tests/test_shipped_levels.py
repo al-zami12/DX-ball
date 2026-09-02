@@ -61,10 +61,16 @@ def test_every_destructible_brick_is_reachable(levels):
         gold = {(b.col, b.row) for b in level.bricks if b.is_indestructible}
         rows = max(b.row for b in level.bricks) + 1
 
+        # Seed only from above the grid and below the last brick row: those
+        # are the only cells with genuine physical clearance. FIELD_ORIGIN_X
+        # == PLAYFIELD_L and the grid's right edge lands exactly on
+        # PLAYFIELD_R (see tests/test_constants.py), so there is zero side
+        # clearance next to the grid -- seeding columns -1 / GRID_COLS would
+        # assume open space that never physically exists.
         seen: set[tuple[int, int]] = set()
         queue: deque[tuple[int, int]] = deque()
-        for col in range(-1, C.GRID_COLS + 1):
-            for row in (-1, rows):
+        for row in (-1, rows):
+            for col in range(C.GRID_COLS):
                 seen.add((col, row))
                 queue.append((col, row))
 
@@ -72,7 +78,7 @@ def test_every_destructible_brick_is_reachable(levels):
             col, row = queue.popleft()
             for dcol, drow in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 nxt = (col + dcol, row + drow)
-                if not (-1 <= nxt[0] <= C.GRID_COLS and -1 <= nxt[1] <= rows):
+                if not (0 <= nxt[0] < C.GRID_COLS and -1 <= nxt[1] <= rows):
                     continue
                 if nxt in seen or nxt in gold:
                     continue
